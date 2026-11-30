@@ -51,6 +51,21 @@
     "enabled": true,
     "decay": 0.999
   },
+  "sim_eval": {
+    "enabled": true,
+    "start_step": 10000,
+    "update_interval": 500,
+    "weights": "ema",
+    "python": "external/simulation-simple/.venv/bin/python",
+    "simulation_root": "external/simulation-simple",
+    "mapping": "configs/eval_sim_block_insertion.json",
+    "device": "auto",
+    "seed": 10000,
+    "noise_seed": 20000,
+    "episodes": 20,
+    "max_control_ticks": 2500,
+    "timeout_seconds": 3600
+  },
   "validation": {
     "interval": 0,
     "batch_size": 16,
