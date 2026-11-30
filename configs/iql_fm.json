@@ -1,11 +1,26 @@
 {
-  "experiment_name": "iql_fm_h10",
+  "experiment_name": "iql_fm_left_h40_44m",
   "output_root": "outputs",
   "policy_config": null,
   "policy": {
+    "vision": {
+      "d_model": 512,
+      "backbone_mode": "frozen"
+    },
+    "observation": {
+      "hidden_dim": 512,
+      "num_layers": 2,
+      "num_heads": 8,
+      "ffn_dim": 2048
+    },
     "dit": {
-      "action_horizon": 10
-    }
+      "hidden_dim": 512,
+      "num_layers": 4,
+      "num_heads": 8,
+      "ff_dim": 2048,
+      "action_horizon": 40
+    },
+    "n_action_steps": 40
   },
   "dataset": {
     "root": "data/block_insertion_rgb_640x480_300_iql",
@@ -14,7 +29,9 @@
     "stratify_key": "tasks",
     "max_train_samples": null,
     "max_val_samples": null,
-    "train_stride": null
+    "train_stride": null,
+    "state_indices": [0, 1, 2, 3, 4, 5, 6, 28],
+    "action_indices": [0, 1, 2, 3, 4, 5, 6, 7]
   },
   "training": {
     "seed": 42,
