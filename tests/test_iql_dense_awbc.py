@@ -43,9 +43,23 @@ def test_threshold_cap_and_pure_critic():
     torch.testing.assert_close(pure.normalized_weights(list(range(6)), pure.robometer_scale(0)), expected)
 
 
+def test_zero_threshold_preserves_small_signed_progress_changes():
+    config = DenseAWBCConfig(robometer_threshold=0., robometer_normalization_scale=0.05,
+                             robometer_scale_start=0.5)
+    weighting = DenseAWBCWeighting([0.] * 3, [-0.001, 0., 0.001], config)
+    assert weighting.above_threshold.tolist() == [True, False, True]
+    logits = torch.tensor([-0.01, 0., 0.01], dtype=torch.float64)
+    weights = weighting.normalized_weights([0, 1, 2], weighting.robometer_scale(0))
+    torch.testing.assert_close(weights, logits.softmax(dim=0))
+    assert weights[0] < weights[1] < weights[2]
+
+
 @pytest.mark.parametrize(("change", "field"), [
     ({"robometer_threshold": 0}, "robometer_threshold"),
     ({"robometer_threshold": float("inf")}, "robometer_threshold"),
+    ({"robometer_threshold": -0.05}, "robometer_threshold"),
+    ({"robometer_normalization_scale": 0}, "robometer_normalization_scale"),
+    ({"robometer_normalization_scale": float("inf")}, "robometer_normalization_scale"),
     ({"critic_weight_cap": -1}, "critic_weight_cap"),
     ({"critic_weight_cap": float("nan")}, "critic_weight_cap"),
     ({"robometer_decay_enabled": True, "robometer_decay_steps": 0}, "robometer_decay_steps"),
@@ -162,7 +176,8 @@ def test_window_aligned_progress_uses_raw_endpoints(root, tmp_path, stride):
         prepare_dense_awbc_dataset(train, cfg.advantage_weighting, cfg.dense_awbc, 5, split)
 
 
-def test_cli_decay_continues_on_resume_and_checks_progress(root, tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_checkpoint", [False, True])
+def test_cli_decay_continues_on_resume_and_checks_progress(root, tmp_path, monkeypatch, legacy_checkpoint):
     cfg, _, _, _, progress = make_export(root, tmp_path, 2)
     cfg.dense_awbc.robometer_decay_enabled = True
     cfg.dense_awbc.robometer_decay_steps = 2
@@ -187,6 +202,9 @@ def test_cli_decay_continues_on_resume_and_checks_progress(root, tmp_path, monke
     first = torch.load(checkpoint, weights_only=False)
     assert first["last_update_metrics"]["robometer/scale"] == 1.
     assert math.isfinite(first["last_validation"]["val/loss"])
+    if legacy_checkpoint:
+        first["config"]["dense_awbc"].pop("robometer_normalization_scale")
+        torch.save(first, checkpoint)
     resume = ["awbc-train", "--resume", str(checkpoint), "--set", "training.max_updates=null"]
     monkeypatch.setattr("sys.argv", resume + ["--set", "dense_awbc.beta_q=2"])
     with pytest.raises(ValueError, match="Dense AWBC weight configuration"):
@@ -203,3 +221,9 @@ def test_cli_decay_continues_on_resume_and_checks_progress(root, tmp_path, monke
     logs = [json.loads(line) for line in (run / "metrics.jsonl").read_text().splitlines()]
     scales = {log["global_step"]: log["robometer/scale"] for log in logs if "robometer/scale" in log}
     assert scales == {1: 1., 2: 0.5, 3: 0.}
+
+
+def test_positive_threshold_with_separate_normalization_scale():
+    cfg = DenseAWBCConfig(robometer_threshold=0.1, robometer_normalization_scale=0.2)
+    weights = DenseAWBCWeighting([0.] * 5, [-0.3, -0.1, 0., 0.1, 0.3], cfg)
+    torch.testing.assert_close(weights.progress_gate, torch.tensor([-1., 0., 0., 0., 1.], dtype=torch.float64))

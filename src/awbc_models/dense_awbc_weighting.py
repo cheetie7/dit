@@ -11,10 +11,18 @@ class DenseAWBCWeighting(nn.Module):
 
     def __init__(self, advantages, progress_deltas, config):
         super().__init__()
-        for name in ("critic_weight_cap", "robometer_threshold"):
-            value = getattr(config, name)
-            if not math.isfinite(value) or value <= 0:
-                raise ValueError(f"{name} must be finite and positive")
+        if not math.isfinite(config.critic_weight_cap) or config.critic_weight_cap <= 0:
+            raise ValueError("critic_weight_cap must be finite and positive")
+        threshold = config.robometer_threshold
+        if not math.isfinite(threshold) or threshold < 0:
+            raise ValueError("robometer_threshold must be finite and nonnegative")
+        normalization_scale = config.robometer_normalization_scale
+        if normalization_scale is None:
+            if threshold == 0:
+                raise ValueError("robometer_threshold=0 requires robometer_normalization_scale")
+            normalization_scale = threshold
+        if not math.isfinite(normalization_scale) or normalization_scale <= 0:
+            raise ValueError("robometer_normalization_scale must be finite and positive")
         if not math.isfinite(config.beta_q) or not math.isfinite(config.robometer_scale_start):
             raise ValueError("beta_q and robometer_scale_start must be finite")
         if config.robometer_decay_enabled and not config.robometer_decay_steps > 0:
@@ -26,8 +34,9 @@ class DenseAWBCWeighting(nn.Module):
         self.log_q = log_q.clamp_max(cap)
         self.critic_clipped = log_q > cap
         delta = torch.as_tensor(progress_deltas, dtype=torch.float64, device="cpu").detach()
-        self.above_threshold = delta.abs() > config.robometer_threshold
-        self.progress_gate = delta.sign() * (delta.abs() / config.robometer_threshold - 1).clamp_min(0)
+        self.above_threshold = delta.abs() > threshold
+        normalized_excess = delta.abs() / normalization_scale - threshold / normalization_scale
+        self.progress_gate = delta.sign() * normalized_excess.clamp_min(0)
 
     def robometer_scale(self, step):
         scale = self.config.robometer_scale_start
