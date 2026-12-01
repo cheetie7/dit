@@ -205,3 +205,36 @@ def test_real_child_process_loads_snapshot_without_mujoco(tmp_path, monkeypatch)
     result = evaluate_snapshot(run)
     assert result["sim/complete"] and result["sim/success_rate"] == 0.5
     run.logger.close()
+
+
+@pytest.mark.parametrize('failure', ['snapshot', 'executable', 'child'])
+def test_failed_evaluation_always_exposes_diagnostics(tmp_path, monkeypatch, failure):
+    """Parent failures and child errors must remain visible even with empty child logs."""
+    run = enable(trainer(tmp_path, 'diagnostics'))
+
+    def launch(command, **kwargs):
+        if failure == 'executable':
+            raise FileNotFoundError('simulation python missing')
+        kwargs['stderr'].write('child import traceback: missing mujoco\n')
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr('awbc_training.sim_validation.subprocess.run', launch)
+    if failure == 'snapshot':
+        def fail(*args, **kwargs):
+            raise OSError('checkpoint write failed')
+        monkeypatch.setattr('awbc_training.sim_validation.atomic_save', fail)
+    try:
+        result = evaluate_snapshot(run)
+        assert not result['sim/complete']
+        report = json.loads((Path(result['sim/result_directory']) / 'evaluation.json').read_text())
+        assert report['error'] == result['sim/error']
+        assert report['error']['stage'] == {'snapshot': 'snapshot', 'executable': 'launch', 'child': 'read_result'}[failure]
+        details = Path(result['sim/error_log']).read_text()
+        assert 'Traceback' in details
+        if failure == 'child':
+            assert 'missing mujoco' in details and report['returncode'] == 1
+        for handler in run.logger.handlers:
+            handler.flush()
+        assert 'Simulation evaluation failed at' in (run.directory / 'train.log').read_text()
+    finally:
+        run.logger.close()
