@@ -428,6 +428,8 @@ export PYOPENGL_PLATFORM=egl
 
 weights=raw 加载普通权重，ema 加载 EMA。每次评测用新输出目录。
 
+`--simulation-root` 应指向实际使用的仿真仓库。评测支持新版 `tasks/registry.py` 任务注册表（`block_insertion` 对应 `tasks/block_insertion/v1`），也兼容旧版 `mujoco_sim/envs/block_insertion.py` 布局。若同时存在顶层仓库和 `external/simulation-simple` 副本，请显式传入已更新仓库的绝对路径。
+
 添加 `--save-video` 可将每个正常结束的 episode（包括失败、截断和步数上限）保存为 `<output-dir>/videos/seed_<seed>.mp4`，对应 rollouts.jsonl 记录包含相对路径 `video_path`。`--video-camera` 默认为 `eye_rgb`，无效名称会在 rollout 前报错并列出可用相机。视频使用解析出的 action FPS，包含 reset 帧、每个动作保持周期后的画面和提前结束的最后一帧。推理或录像异常时清理未完成视频，错误仍写入 errors.jsonl。
 
 单 episode 录像示例（路径均由运行时提供）：

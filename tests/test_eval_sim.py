@@ -352,3 +352,55 @@ def test_video_reset_success_saves_single_frame(evaluation, tmp_path):
     assert result['success'] and not env.commands
     with av.open(str(path)) as reader:
         assert len(list(reader.decode(video=0))) == 1
+
+
+@pytest.mark.parametrize('modern', [False, True])
+def test_environment_factory_supports_simulation_layouts(tmp_path, monkeypatch, modern):
+    """Load the selected layout, forwarding render options without eagerly rendering."""
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    calls = []
+
+    def factory(**kwargs):
+        calls.append(kwargs)
+        return 'environment'
+
+    if modern:
+        registry_path = tmp_path / 'tasks/registry.py'
+        module_name = 'tasks.registry'
+        module = ModuleType(module_name)
+        module.get_task_spec = lambda name: SimpleNamespace(env_class=lambda: factory) if name == 'block_insertion' else None
+    else:
+        registry_path = tmp_path / 'mujoco_sim/envs/block_insertion.py'
+        module_name = 'mujoco_sim.envs.block_insertion'
+        module = ModuleType(module_name)
+        module.BlockInsertionEnv = factory
+    registry_path.parent.mkdir(parents=True)
+    registry_path.touch()
+    monkeypatch.setitem(sys.modules, module_name, module)
+    before = list(sys.path)
+    assert eval_sim.create_environment(tmp_path, SimpleNamespace(width=640, height=480)) == 'environment'
+    assert sys.path == before
+    assert calls == [dict(image_width=640, image_height=480, include_camera_obs=False, include_depth_obs=False)]
+
+
+def test_environment_factory_propagates_new_layout_dependency_error(tmp_path, monkeypatch):
+    """A missing dependency in a modern task must not trigger a legacy fallback."""
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    registry = tmp_path / 'tasks/registry.py'
+    registry.parent.mkdir()
+    registry.touch()
+    module = ModuleType('tasks.registry')
+
+    def fail():
+        raise ModuleNotFoundError('missing simulator dependency')
+
+    module.get_task_spec = lambda name: SimpleNamespace(env_class=fail)
+    monkeypatch.setitem(sys.modules, 'tasks.registry', module)
+    before = list(sys.path)
+    with pytest.raises(ModuleNotFoundError, match='missing simulator dependency'):
+        eval_sim.create_environment(tmp_path, SimpleNamespace(width=640, height=480))
+    assert sys.path == before

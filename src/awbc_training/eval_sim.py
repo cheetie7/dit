@@ -171,12 +171,20 @@ def resolve_action_fps(explicit, checkpoint, dataset_info):
 
 
 def create_environment(simulation_root, mapping):
+    """Create block insertion from a runtime checkout, supporting both repository layouts."""
     root = Path(simulation_root).resolve()
-    if not (root / "mujoco_sim/envs/block_insertion.py").is_file():
+    modern_layout = (root / "tasks/registry.py").is_file()
+    if not modern_layout and not (root / "mujoco_sim/envs/block_insertion.py").is_file():
         raise FileNotFoundError(f"simulation-simple block_insertion checkout not found at {root}")
     sys.path.insert(0, str(root))
     try:
-        from mujoco_sim.envs.block_insertion import BlockInsertionEnv
+        if modern_layout:
+            # New releases own task implementations under tasks/<family>/<version>.
+            from tasks.registry import get_task_spec
+
+            BlockInsertionEnv = get_task_spec("block_insertion").env_class()
+        else:
+            from mujoco_sim.envs.block_insertion import BlockInsertionEnv
 
         # Render at inference boundaries. Physics advances solely in step().
         return BlockInsertionEnv(image_width=mapping.width, image_height=mapping.height,
