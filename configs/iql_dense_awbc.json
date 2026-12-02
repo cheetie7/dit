@@ -112,6 +112,8 @@
     "progress_path": "data/block_insertion_rgb_640x480_300_iql/boundary_progress_iql.jsonl",
     "beta_q": 1.0,
     "critic_weight_cap": 10.0,
+    "min_weight": 0.1,
+    "max_weight": 10.0,
     "robometer_threshold": 0.01,
     "robometer_scale_start": 1.0,
     "robometer_decay_enabled": false,

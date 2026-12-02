@@ -510,3 +510,12 @@ execution = policy.predict_action(observation)
 src/awbc_data 负责轨迹、窗口和标签，src/awbc_models 负责模型、loss 和权重，src/awbc_training 负责训练、导出、推理与评测。
 
 更多接口见 [数据说明](docs/DATA.md)、[模型结构](docs/ARCHITECTURE.md)、[训练说明](docs/TRAINING.md) 和 [数据审计](docs/data_audit/README.md)。
+
+
+IQL Dense AWBC 的最终融合权重可通过 `dense_awbc.min_weight` 和 `dense_awbc.max_weight` 裁剪。
+当前配置使用 0.1 和 10.0：先计算 `w = exp(log_b_Q + lambda * g)`，再取
+`w_clipped = clip(w, min_weight, max_weight)`，最后在本次 optimizer update 的全部样本上
+归一化 `alpha = w_clipped / sum(w_clipped)`。代码在 log 空间完成裁剪，避免指数溢出。
+上下限约束的是归一化前的融合权重，softmax 后的系数不受这两个数值范围约束。
+`critic_weight_cap` 仍只限制 critic 分支。两项设为 `null` 可保持原有不裁剪行为；
+旧 checkpoint 缺少这两项时按 `null` 解释，恢复训练必须保持原来的裁剪设置。

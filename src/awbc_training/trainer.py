@@ -159,7 +159,8 @@ class Trainer:
         if objective == "iql_dense_awbc":
             if state["split"]["robometer_progress_sha256"] != self.manifest["robometer_progress_sha256"]:
                 raise ValueError("Resume RoboMeter progress fingerprint differs from the checkpoint")
-            original_dense_awbc = {"robometer_normalization_scale": None, **state["config"]["dense_awbc"]}
+            original_dense_awbc = {"robometer_normalization_scale": None, "min_weight": None, "max_weight": None,
+                                   **state["config"]["dense_awbc"]}
             if original_dense_awbc != asdict(self.config.dense_awbc):
                 raise ValueError("Resume must retain the original Dense AWBC weight configuration")
         if state["normalization_stats"] != self.stats or state["split"] != self.manifest:

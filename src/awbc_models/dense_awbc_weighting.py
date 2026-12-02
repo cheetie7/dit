@@ -27,6 +27,12 @@ class DenseAWBCWeighting(nn.Module):
             raise ValueError("beta_q and robometer_scale_start must be finite")
         if config.robometer_decay_enabled and not config.robometer_decay_steps > 0:
             raise ValueError("robometer_decay_steps must be positive when decay is enabled")
+        for name in ("min_weight", "max_weight"):
+            bound = getattr(config, name)
+            if bound is not None and (not math.isfinite(bound) or bound <= 0):
+                raise ValueError(f"{name} must be finite and positive")
+        if config.min_weight is not None and config.max_weight is not None and config.min_weight > config.max_weight:
+            raise ValueError("min_weight must not exceed max_weight")
         self.config = config
         # Keep these static vectors on CPU in float64, including on MPS runs.
         log_q = config.beta_q * torch.as_tensor(advantages, dtype=torch.float64, device="cpu").detach()
@@ -48,6 +54,11 @@ class DenseAWBCWeighting(nn.Module):
         log_weights = self.log_q[indices]
         if scale != 0:
             log_weights = log_weights + scale * self.progress_gate[indices]
+        # Clip raw fused weights in log space, before update-wide normalization.
+        if self.config.min_weight is not None:
+            log_weights = log_weights.clamp_min(math.log(self.config.min_weight))
+        if self.config.max_weight is not None:
+            log_weights = log_weights.clamp_max(math.log(self.config.max_weight))
         weights = torch.softmax(log_weights, dim=0)
         if not torch.isfinite(weights).all():
             raise FloatingPointError("Nonfinite fused weights; review critic scores, progress threshold and scale")

@@ -117,6 +117,8 @@ class DenseAWBCConfig:
     robometer_decay_enabled: bool = False
     robometer_decay_steps: int = 0
     robometer_normalization_scale: float | None = None
+    min_weight: float | None = None
+    max_weight: float | None = None
 
 
 @dataclass

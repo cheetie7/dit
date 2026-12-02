@@ -107,6 +107,10 @@ def test_one_update_large_batch_matches_accumulated_gradients(tmp_path, threshol
             min(scores[i], math.log(10.)) + scale * math.copysign(max(abs(deltas[i]) / threshold - 1, 0), deltas[i])
             for i in order
         ], dtype=torch.float64)
+        if cfg.dense_awbc.min_weight is not None:
+            log_weights.clamp_min_(math.log(cfg.dense_awbc.min_weight))
+        if cfg.dense_awbc.max_weight is not None:
+            log_weights.clamp_max_(math.log(cfg.dense_awbc.max_weight))
         expected = (log_weights.softmax(0).to(residual) * residual.square()).sum()
         expected_grads = torch.autograd.grad(expected, tuple(policy.parameters()))
         seen = []
@@ -179,6 +183,8 @@ def test_window_aligned_progress_uses_raw_endpoints(root, tmp_path, stride):
 @pytest.mark.parametrize("legacy_checkpoint", [False, True])
 def test_cli_decay_continues_on_resume_and_checks_progress(root, tmp_path, monkeypatch, legacy_checkpoint):
     cfg, _, _, _, progress = make_export(root, tmp_path, 2)
+    if legacy_checkpoint:
+        cfg.dense_awbc.min_weight = cfg.dense_awbc.max_weight = None
     cfg.dense_awbc.robometer_decay_enabled = True
     cfg.dense_awbc.robometer_decay_steps = 2
     cfg.training = replace(cfg.training, num_steps=3, max_updates=1, batch_size=2, num_workers=0, device="cpu")
@@ -203,10 +209,14 @@ def test_cli_decay_continues_on_resume_and_checks_progress(root, tmp_path, monke
     assert first["last_update_metrics"]["robometer/scale"] == 1.
     assert math.isfinite(first["last_validation"]["val/loss"])
     if legacy_checkpoint:
-        first["config"]["dense_awbc"].pop("robometer_normalization_scale")
+        for key in ("robometer_normalization_scale", "min_weight", "max_weight"):
+            first["config"]["dense_awbc"].pop(key)
         torch.save(first, checkpoint)
     resume = ["awbc-train", "--resume", str(checkpoint), "--set", "training.max_updates=null"]
     monkeypatch.setattr("sys.argv", resume + ["--set", "dense_awbc.beta_q=2"])
+    with pytest.raises(ValueError, match="Dense AWBC weight configuration"):
+        main()
+    monkeypatch.setattr("sys.argv", resume + ["--set", "dense_awbc.max_weight=20"])
     with pytest.raises(ValueError, match="Dense AWBC weight configuration"):
         main()
     monkeypatch.setattr("sys.argv", resume)
@@ -227,3 +237,22 @@ def test_positive_threshold_with_separate_normalization_scale():
     cfg = DenseAWBCConfig(robometer_threshold=0.1, robometer_normalization_scale=0.2)
     weights = DenseAWBCWeighting([0.] * 5, [-0.3, -0.1, 0., 0.1, 0.3], cfg)
     torch.testing.assert_close(weights.progress_gate, torch.tensor([-1., 0., 0., 0., 1.], dtype=torch.float64))
+
+
+@pytest.mark.parametrize("scale", [0., 1.])
+def test_final_fused_weights_are_clipped_before_normalization(scale):
+    cfg = DenseAWBCConfig(min_weight=0.1, max_weight=3., robometer_threshold=0.,
+                          robometer_normalization_scale=1.)
+    # Critic cap is 10, while final fused cap is 3.
+    weighting = DenseAWBCWeighting([-1000., 0., 1000.], [-1000., 0., 1000.], cfg)
+    expected = torch.tensor([0.1, 1., 3.], dtype=torch.float64)
+    actual = weighting.normalized_weights([0, 1, 2], scale)
+    torch.testing.assert_close(actual, expected / expected.sum())
+    assert torch.isfinite(actual).all() and not actual.requires_grad
+
+
+@pytest.mark.parametrize("settings", [dict(min_weight=0), dict(max_weight=-1),
+    dict(min_weight=float("nan")), dict(max_weight=float("inf")), dict(min_weight=2., max_weight=1.)])
+def test_invalid_final_weight_bounds(settings):
+    with pytest.raises(ValueError, match="weight"):
+        DenseAWBCWeighting([0.], [0.], DenseAWBCConfig(**settings))
