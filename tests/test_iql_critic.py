@@ -11,6 +11,7 @@ from awbc_models.iql_critic import IQLCritic, IQLCriticConfig
 from awbc_training.config import DatasetConfig
 from awbc_training.data import prepare_datasets
 from awbc_training.iql import IQLConfig, IQLTrainer, expectile_loss, main, td_target
+from awbc_training.iql_dense import IQLDenseConfig
 from test_awbc_data import root
 
 
@@ -113,6 +114,16 @@ def test_q_padding_and_ordered_update():
     assert metrics["td_target_mean"] == pytest.approx(expected_target.mean().item())
 
 
+@pytest.mark.parametrize("config_type", [IQLConfig, IQLDenseConfig])
+@pytest.mark.parametrize("value", [-1, 2.0, "2", True, None])
+def test_invalid_checkpoint_retention(config_type, value):
+    values = {"labels_path": "episodes.jsonl", "checkpoint_keep_last_n": value}
+    if config_type is IQLDenseConfig:
+        values["progress_path"] = "progress.jsonl"
+    with pytest.raises(ValueError, match="checkpoint_keep_last_n must be a nonnegative integer"):
+        config_type.from_dict(values)
+
+
 @pytest.mark.parametrize(("mode", "feature_mode"), [
     ("shared_frozen", "avg_pool_2x2"),
     ("separate_trainable", "avg_pool_2x2"),
@@ -130,11 +141,14 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
         "action_horizon": 4, "pretrained": False, "hidden_dims": [16],
         "vision_encoder_mode": mode, "vision_feature_mode": feature_mode,
         "num_steps": 2, "batch_size": 2, "device": "cpu",
+        "checkpoint_interval": 1, "checkpoint_keep_last_n": 2,
         "logging": {"use_wandb": False, "log_interval": 1, "progress_bar": False},
     }))
     directory = tmp_path / "resumed"
     main(["train", "--config", str(config_path), "--run-dir", str(directory)])
-    checkpoint = directory / "checkpoints/latest_checkpoint.pt"
+    checkpoint_dir = directory / "checkpoints"
+    assert sorted(path.name for path in checkpoint_dir.glob("step_*.pt")) == ["step_00000001.pt", "step_00000002.pt"]
+    checkpoint = checkpoint_dir / "step_00000002.pt"
     first = torch.load(checkpoint, weights_only=False)
     assert (first["global_step"], first["epoch"], first["batch_in_epoch"]) == (2, 0, 2)
     assert first["model_config"]["vision_encoder_mode"] == mode
@@ -146,6 +160,8 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
         # Old checkpoints lack this option and retain the original backbone keys.
         first["config"].pop("vision_encoder_mode")
         first["model_config"].pop("vision_encoder_mode")
+        first["config"].pop("checkpoint_keep_last_n")
+        assert IQLConfig.from_dict(first["config"]).checkpoint_keep_last_n == 5
     torch.save(first, checkpoint)
     other_mode = "shared_frozen" if mode == "separate_trainable" else "separate_trainable"
     with pytest.raises(ValueError, match="architecture"):
@@ -167,8 +183,10 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
         main(["train", "--resume", str(checkpoint)])
     labels[0]["success"] = True
     path.write_text("".join(json.dumps(row) + "\n" for row in labels))
-    main(["train", "--resume", str(checkpoint), "--set", "num_steps=5"])
-    resumed = torch.load(checkpoint, weights_only=False)
+    main(["train", "--resume", str(checkpoint), "--set", "num_steps=5", "--set", "checkpoint_keep_last_n=2"])
+    assert sorted(path.name for path in checkpoint_dir.glob("step_*.pt")) == ["step_00000004.pt", "step_00000005.pt"]
+    latest = checkpoint_dir / "latest_checkpoint.pt"
+    resumed = torch.load(latest, weights_only=False)
     assert (resumed["global_step"], resumed["epoch"], resumed["batch_in_epoch"]) == (5, 1, 2)
     assert resumed["split"] == first["split"]
     metrics = [json.loads(line) for line in (directory / "metrics.jsonl").read_text().splitlines()]
@@ -176,25 +194,28 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
     assert metrics[-1]["val/terminated_windows"] == 1 and metrics[-1]["val/truncated_windows"] == 0
 
     uninterrupted = tmp_path / "uninterrupted"
-    main(["train", "--config", str(config_path), "--run-dir", str(uninterrupted), "--set", "num_steps=5"])
+    main(["train", "--config", str(config_path), "--run-dir", str(uninterrupted), "--set", "num_steps=5",
+          "--set", "checkpoint_interval=2", "--set", "checkpoint_keep_last_n=1"])
+    assert [path.name for path in (uninterrupted / "checkpoints").glob("step_*.pt")] == ["step_00000005.pt"]
     control = torch.load(uninterrupted / "checkpoints/latest_checkpoint.pt", weights_only=False)
     for key, value in resumed["critic"].items():
         torch.testing.assert_close(value, control["critic"][key], rtol=0, atol=0)
 
     output = tmp_path / "advantages.jsonl"
-    main(["export", "--checkpoint", str(checkpoint), "--output", str(output)])
+    intermediate = checkpoint_dir / "step_00000004.pt"
+    main(["export", "--checkpoint", str(intermediate), "--output", str(output)])
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     metadata = json.loads(output.with_suffix(".metadata.json").read_text())
     assert metadata["vision_encoder_mode"] == mode
     assert metadata["vision_feature_mode"] == feature_mode
     assert metadata["split"] == resumed["split"]
-    assert metadata["checkpoint"]["global_step"] == 5
+    assert metadata["checkpoint"]["global_step"] == 4
     assert metadata["data_contract"]["train_stride"] == 3
     assert metadata["data_contract"]["labels_sha256"] == resumed["data_contract"]["labels_sha256"]
     train, _, _, _ = prepare_datasets(DatasetConfig(root=str(root), stratify_key=None, train_stride=3),
                                      ImagePreprocessConfig(size=image_size), action_horizon=4)
     model = IQLCritic(replace(IQLCriticConfig(**resumed["model_config"]), pretrained=False)).eval()
-    model.load_state_dict(resumed["critic"])
+    model.load_state_dict(torch.load(intermediate, weights_only=False)["critic"])
     batch = next(iter(DataLoader(train, batch_size=len(train))))
     with torch.no_grad():
         features = model.encode(batch["observation"], target=True)
@@ -208,6 +229,11 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
         assert row["end_timestep"] == row["start_timestep"] + length
         assert row["advantage"] == pytest.approx(value.item(), abs=1e-6)
     train.dataset.close()
+
+    main(["train", "--resume", str(latest), "--set", "checkpoint_keep_last_n=0"])
+    assert list(checkpoint_dir.iterdir()) == [latest]
+    final = torch.load(latest, weights_only=False)
+    assert (final["global_step"], final["config"]["checkpoint_keep_last_n"]) == (5, 0)
 
 
 @pytest.mark.parametrize("feature_mode", ["avg_pool_2x2", "spatial_softmax"])

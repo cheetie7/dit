@@ -53,7 +53,12 @@ class IQLConfig:
     device: str = "auto"
     validation_interval: int = 1000
     checkpoint_interval: int = 5000
+    checkpoint_keep_last_n: int = 5
     output_root: str = "outputs"
+
+    def __post_init__(self):
+        if type(self.checkpoint_keep_last_n) is not int or self.checkpoint_keep_last_n < 0:
+            raise ValueError("checkpoint_keep_last_n must be a nonnegative integer")
 
     @classmethod
     def from_dict(cls, values):
@@ -288,6 +293,9 @@ def _train(config, directory, state):
                             generator=torch.Generator().manual_seed(config.seed))
     totals = _MetricTotals()
     try:
+        if trainer.global_step == config.num_steps:
+            save_checkpoint({**metadata, **trainer.state_dict()}, checkpoint_dir,
+                            step_number=trainer.global_step, keep_last_n=config.checkpoint_keep_last_n)
         while trainer.global_step < config.num_steps:
             generator = torch.Generator().manual_seed(config.seed + trainer.epoch)
             order = torch.randperm(len(train), generator=generator).tolist()
@@ -314,9 +322,8 @@ def _train(config, directory, state):
                 if len(val) and (final or (config.validation_interval and step % config.validation_interval == 0)):
                     logger.log({"epoch": epoch, "global_step": step, **trainer.validate(val_loader)})
                 if save:
-                    save_checkpoint({**metadata, **trainer.state_dict()}, checkpoint_dir)
-        if not (checkpoint_dir / "latest_checkpoint.pt").exists():
-            save_checkpoint({**metadata, **trainer.state_dict()}, checkpoint_dir)
+                    save_checkpoint({**metadata, **trainer.state_dict()}, checkpoint_dir,
+                                    step_number=step, keep_last_n=config.checkpoint_keep_last_n)
     finally:
         logger.close()
     return checkpoint_dir / "latest_checkpoint.pt"

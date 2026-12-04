@@ -26,6 +26,7 @@
   "device": "cuda",
   "validation_interval": 1000,
   "checkpoint_interval": 4000,
+  "checkpoint_keep_last_n": 5,
   "logging": {
     "use_wandb": true,
     "wandb_project": "iql-critic-sparse",

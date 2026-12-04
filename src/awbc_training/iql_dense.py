@@ -16,6 +16,7 @@ class IQLDenseConfig(iql.IQLConfig):
     shaping_scale: float = 1.0
 
     def __post_init__(self):
+        super().__post_init__()
         self.progress_path = str(Path(self.progress_path).resolve())
         if not math.isfinite(self.shaping_scale):
             raise ValueError("shaping_scale must be finite")
