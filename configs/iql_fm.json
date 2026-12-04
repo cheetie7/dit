@@ -3,48 +3,60 @@
   "output_root": "outputs",
   "policy_config": null,
   "policy": {
-    "vision": {
+
+     "vision": {
       "d_model": 512,
-      "backbone_mode": "frozen"
+      "backbone_mode": "all"
     },
     "observation": {
       "hidden_dim": 512,
-      "num_layers": 2,
-      "num_heads": 8,
       "ffn_dim": 2048
-    },
-    "dit": {
-      "hidden_dim": 512,
-      "num_layers": 4,
-      "num_heads": 8,
-      "ff_dim": 2048,
-      "action_horizon": 40
-    },
-    "n_action_steps": 40
+  },
+  "dit": {
+    "action_horizon": 40,
+    "hidden_dim": 512,
+    "ff_dim": 2048,
+    "timestep_hidden_dim": 512
+  },
+    "n_action_steps": 20
+
   },
   "dataset": {
-    "root": "data/block_insertion_rgb_640x480_300_iql",
+    "root": "/home/ps/xhr/block_insertion_mixed_iql",
     "val_fraction": 0.1,
     "split_seed": 42,
     "stratify_key": "tasks",
     "max_train_samples": null,
     "max_val_samples": null,
-    "train_stride": null,
-    "state_indices": [0, 1, 2, 3, 4, 5, 6, 28],
+
+    "train_stride": 1,
+    "state_indices" : [0, 1, 2, 3, 4, 5, 6, 28],
+
     "action_indices": [0, 1, 2, 3, 4, 5, 6, 7]
   },
   "training": {
     "seed": 42,
     "num_epochs": 200,
-    "num_steps": null,
-    "batch_size": 16,
-    "num_workers": 4,
+    "num_steps": 80000,
+    "batch_size": 8,
+    "num_workers": 8,
     "gradient_accumulation_steps": 1,
     "gradient_clip_norm": 1.0,
-    "device": "auto",
+    "device": "cuda",
     "max_updates": null,
     "overfit_one_batch": false,
     "objective": "iql_fm"
+  },
+  "sim_eval": {
+    "enabled": true,
+    "start_step": 50000,
+    "update_interval": 3000,
+    "weights": "ema",
+    "python": "external/simulation-simple/.venv/bin/python",
+    "simulation_root": "external/simulation-simple",
+    "mapping": "configs/eval_sim_block_insertion.json",
+    "device": "cuda",
+    "episodes": 30
   },
   "optimizer": {
     "name": "adamw",
@@ -55,7 +67,7 @@
   },
   "scheduler": {
     "name": "cosine",
-    "warmup_steps": 500,
+    "warmup_steps": 5000,
     "min_lr_ratio": 0.01
   },
   "amp": {
@@ -66,35 +78,21 @@
     "enabled": true,
     "decay": 0.999
   },
-  "sim_eval": {
-    "enabled": true,
-    "start_step": 10000,
-    "update_interval": 500,
-    "weights": "ema",
-    "python": "external/simulation-simple/.venv/bin/python",
-    "simulation_root": "external/simulation-simple",
-    "mapping": "configs/eval_sim_block_insertion.json",
-    "device": "auto",
-    "seed": 10000,
-    "noise_seed": 20000,
-    "episodes": 20,
-    "max_control_ticks": 2500,
-    "timeout_seconds": 3600
-  },
+ 
   "validation": {
     "interval": 0,
-    "batch_size": 16,
+    "batch_size": 4,
     "seed": 1234,
     "use_ema": true,
-    "update_interval": 1000
+    "update_interval": 2000
   },
   "checkpoint": {
     "save_interval": 0,
-    "keep_last_n": 3,
-    "update_interval": 5000
+    "keep_last_n": 4,
+    "update_interval": 2000
   },
   "logging": {
-    "use_wandb": false,
+    "use_wandb": true,
     "wandb_mode": "offline",
     "wandb_project": "dit-flow-iql",
     "log_interval": 10,
@@ -102,13 +100,13 @@
   },
   "advantage_weighting": {
     "enabled": true,
-    "normalization": "none",
-    "beta": 1.0,
-    "min_weight": 0.1,
-    "max_weight": 10.0,
+    "normalization": "zscore",
+    "beta": 4,
+    "min_weight": 0.00001,
+    "max_weight": 20.0,
     "detach_weights": true,
-    "labels_path": "data/iql_critic/advantages.jsonl",
-    "metadata_path": "data/iql_critic/advantages.metadata.json",
+    "labels_path": "/home/ps/xhr/dit/outputs/iql-dense-critic-40/advantages.jsonl",
+    "metadata_path": "/home/ps/xhr/dit/outputs/iql-dense-critic-40/advantages.metadata.json",
     "statistics_path": null,
     "missing_label_policy": "error"
   }

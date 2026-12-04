@@ -1,15 +1,15 @@
 {
   "dataset": {
-    "root": "data/block_insertion_rgb_640x480_300_iql",
+    "root": "/home/ps/xhr/block_insertion_mixed_iql",
     "val_fraction": 0.1,
     "split_seed": 42,
     "stratify_key": "tasks",
-    "train_stride": null,
+    "train_stride": 1,
     "state_indices": [0, 1, 2, 3, 4, 5, 6, 28],
     "action_indices": [0, 1, 2, 3, 4, 5, 6, 7]
   },
-  "labels_path": "data/block_insertion_rgb_640x480_300_iql/episode_end_labels.jsonl",
-  "action_horizon": 10,
+  "labels_path": "/home/ps/xhr/block_insertion_mixed_iql/episode_end_labels.jsonl",
+  "action_horizon": 40,
   "gamma": 0.99,
   "expectile": 0.7,
   "target_update_rate": 0.005,
@@ -20,21 +20,23 @@
     256
   ],
   "pretrained": true,
-  "vision_encoder_mode": "shared_frozen",
-  "vision_feature_mode": "avg_pool_2x2",
+
+  "vision_feature_mode": "spatial_softmax",
+
+  "vision_encoder_mode": "separate_trainable",
   "seed": 42,
-  "num_steps": 10000,
-  "batch_size": 16,
-  "num_workers": 0,
-  "device": "auto",
+  "num_steps": 20000,
+  "batch_size": 8,
+  "num_workers": 8,
+  "device": "cuda",
   "validation_interval": 1000,
-  "checkpoint_interval": 5000,
+  "checkpoint_interval": 4000,
   "logging": {
-    "use_wandb": false,
+    "use_wandb": true,
     "wandb_project": "iql-dense-critic",
     "log_interval": 10,
     "progress_bar": true
   },
-  "progress_path": "data/block_insertion_rgb_640x480_300_iql/boundary_progress_iql.jsonl",
+  "progress_path": "/home/ps/xhr/block_insertion_mixed_iql/boundary_progress_iql.jsonl",
   "shaping_scale": 1.0
 }

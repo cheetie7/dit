@@ -120,7 +120,6 @@ class DenseAWBCConfig:
     min_weight: float | None = None
     max_weight: float | None = None
 
-
 @dataclass
 class SimEvalConfig:
     enabled: bool = False

@@ -3,28 +3,42 @@
   "output_root": "outputs",
   "policy_config": null,
   "policy": {
-    "dit": {
-      "action_horizon": 10
-    }
+    "vision": {
+      "d_model": 512,
+      "backbone_mode": "all"
+    },
+    "observation": {
+      "hidden_dim": 512,
+      "ffn_dim": 2048
+  },
+  "dit": {
+    "action_horizon": 40,
+    "hidden_dim": 512,
+    "ff_dim": 2048,
+    "timestep_hidden_dim": 512
+  },
+  "n_action_steps":20
   },
   "dataset": {
-    "root": "data/block_insertion_real_combined_v30_advantage",
+    "root": "/home/ps/xhr/block_insertion_mixed_iql",
     "val_fraction": 0.1,
     "split_seed": 42,
     "stratify_key": "tasks",
     "max_train_samples": null,
     "max_val_samples": null,
-    "train_stride": null
+    "train_stride": 1,
+    "state_indices": [0, 1, 2, 3, 4, 5, 6, 28],
+    "action_indices": [0, 1, 2, 3, 4, 5, 6, 7]
   },
   "training": {
     "seed": 42,
     "num_epochs": 200,
-    "num_steps": null,
-    "batch_size": 16,
-    "num_workers": 4,
+    "num_steps": 60000,
+    "batch_size": 8,
+    "num_workers": 8,
     "gradient_accumulation_steps": 1,
     "gradient_clip_norm": 1.0,
-    "device": "auto",
+    "device": "cuda",
     "max_updates": null,
     "overfit_one_batch": false,
     "objective": "fm"
@@ -38,7 +52,7 @@
   },
   "scheduler": {
     "name": "cosine",
-    "warmup_steps": 500,
+    "warmup_steps": 5000,
     "min_lr_ratio": 0.01
   },
   "amp": {
@@ -51,22 +65,33 @@
   },
   "validation": {
     "interval": 0,
-    "batch_size": 16,
+    "batch_size": 2,
     "seed": 1234,
     "use_ema": true,
-    "update_interval": 1000
+    "update_interval": 2000
   },
   "checkpoint": {
     "save_interval": 0,
     "keep_last_n": 3,
-    "update_interval": 5000
+    "update_interval": 4000
   },
   "logging": {
-    "use_wandb": false,
+    "use_wandb": true,
     "wandb_mode": "offline",
-    "wandb_project": "dit-flow-baseline",
+    "wandb_project": "bc-baseline",
     "log_interval": 10,
     "progress_bar": true
+  },
+   "sim_eval": {
+    "enabled": true,
+    "start_step": 40000,
+    "update_interval": 2000,
+    "weights": "ema",
+    "python": "external/simulation-simple/.venv/bin/python",
+    "simulation_root": "external/simulation-simple",
+    "mapping": "configs/eval_sim_block_insertion.json",
+    "device": "cuda",
+    "episodes": 30
   },
   "advantage_weighting": {
     "enabled": false,
