@@ -23,7 +23,7 @@ class IQLDenseConfig(iql.IQLConfig):
     def prepare_rewards(self, train, val):
         potentials, fingerprint = load_progress(self.progress_path, train.chunks.source)
         contract = {
-            "reward_definition": "discounted_sparse_terminal_success_plus_single_gamma_potential_difference_v1",
+            "reward_definition": "discounted_sparse_terminal_success_plus_window_discount_potential_difference_v2",
             "progress_labels_sha256": fingerprint,
             "progress_interpolation": "linear_between_raw_labeled_frames",
             "shaping_scale": self.shaping_scale,

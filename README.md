@@ -115,13 +115,13 @@ Dense IQL 和 Dense AWBC 读取 boundary_progress_iql.jsonl。
 Dense critic 的数据奖励和 TD target 为：
 
 ~~~text
-reward_dense = gamma * progress(t+L) - progress(t)
-reward = reward_sparse + shaping_scale * reward_dense
 discount = gamma ** L
-TD target = reward + discount * bootstrap_mask * V(next_observation)
+progress_reward = discount * progress(t+L) - progress(t)
+reward = reward_sparse + shaping_scale * progress_reward
+TD target = reward + bootstrap_mask * discount * V(next_observation)
 ~~~
 
-Dense 项使用固定 gamma，bootstrap 折扣使用实际有效长度 L。原始 RoboMeter 评分工具和额外依赖见 [标注工具说明](tools/labeling/README.md)。训练使用预先计算好的标签文件。
+进度项和 bootstrap 共用按实际有效长度 L 计算的折扣。`bootstrap_mask` 只作用于 TD bootstrap，真正终止的窗口仍使用原始末帧进度。`shaping_scale=0` 时训练奖励等于稀疏奖励。原始 RoboMeter 评分工具和额外依赖见 [标注工具说明](tools/labeling/README.md)。训练使用预先计算好的标签文件。
 
 ## 4. 独立训练 critic
 
@@ -261,6 +261,8 @@ Dense IQL checkpoint 则执行：
 python -m awbc_training.iql_dense export \
   --checkpoint "$checkpoint" --output "$critic_run/advantages.jsonl" --device cuda
 ~~~
+
+使用旧版固定 `gamma` 进度项训练的 Dense checkpoint，在当前版本执行 `train --resume` 或 `export` 时会报告 `Dataset reward_definition differs from the checkpoint`。如需从旧 checkpoint 导出，使用训练它时的代码版本。要使用新的奖励公式，请重新训练 Dense critic 后再导出。已导出的旧标签仍可用于原实验。
 
 若 checkpoint 保存了旧数据路径，可覆盖路径，继续读取同一份数据和标签。
 

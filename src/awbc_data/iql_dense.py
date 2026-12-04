@@ -58,6 +58,6 @@ class DenseRLChunkDataset(Dataset):
         sparse = sample["reward"]
         start = sparse.new_tensor(progress[sample["frame_index"].item()])
         end = sparse.new_tensor(progress[sample["next_frame_index"].item()])
-        dense = self.base.gamma * end - start
+        dense = sample["discount"] * end - start
         reward = sparse if self.shaping_scale == 0 else sparse + self.shaping_scale * dense
         return {**sample, "reward_sparse": sparse, "reward_dense": dense, "reward": reward}
