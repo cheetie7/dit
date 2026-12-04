@@ -22,7 +22,12 @@ from test_iql_dense import jsonl, progress_row
 from test_iql_fm import LabeledToyDataset, ToyFlowPolicy
 
 
-CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs/iql_dense_awbc.json"
+def dense_awbc_experiment():
+    return ExperimentConfig.from_dict({
+        "training": {"objective": "iql_dense_awbc"},
+        "advantage_weighting": {"enabled": True},
+        "dense_awbc": {"min_weight": 0.1, "max_weight": 10.0},
+    })
 
 
 def test_threshold_cap_and_pure_critic():
@@ -70,7 +75,7 @@ def test_weight_config_validation(change, field):
 
 
 def test_scale_schedule():
-    config = ExperimentConfig.from_json(CONFIG_PATH).dense_awbc
+    config = dense_awbc_experiment().dense_awbc
     fixed = DenseAWBCWeighting([0.], [0.], config)
     assert [fixed.robometer_scale(k) for k in (0, 1, 10_000)] == [1., 1., 1.]
     decayed = DenseAWBCWeighting([0.], [0.], replace(config, robometer_scale_start=2.,
@@ -90,7 +95,7 @@ def test_one_update_large_batch_matches_accumulated_gradients(tmp_path, threshol
     def run(name, batch_size, accumulation):
         torch.manual_seed(13)
         policy = ToyFlowPolicy()
-        cfg = ExperimentConfig.from_json(CONFIG_PATH)
+        cfg = dense_awbc_experiment()
         cfg.dense_awbc.robometer_threshold = threshold
         cfg.dense_awbc.robometer_scale_start = scale
         cfg.training = replace(cfg.training, num_steps=1, num_workers=0, batch_size=batch_size,
@@ -136,7 +141,7 @@ def test_one_update_large_batch_matches_accumulated_gradients(tmp_path, threshol
 
 
 def make_export(root, tmp_path, stride):
-    cfg = ExperimentConfig.from_json(CONFIG_PATH)
+    cfg = dense_awbc_experiment()
     cfg.dataset = DatasetConfig(root=str(root), stratify_key=None, train_stride=stride)
     cfg.dense_awbc.robometer_threshold = 0.1
     train, val, _, split = prepare_datasets(cfg.dataset, ImagePreprocessConfig(size=(24, 32)), action_horizon=5)

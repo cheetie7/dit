@@ -193,8 +193,9 @@ def test_iql_cli_validation_resume_and_inference(critic_export, tmp_path, monkey
     data_config, _, _, split, rows, metadata, settings = critic_export
     for objective in ("fm", "awr_fm", "iql_fm"):
         assert ExperimentConfig.from_json(CONFIGS / f"{objective}.json").training.objective == objective
-    config = ExperimentConfig.from_json(CONFIGS / "iql_fm.json")
-    config.dataset, config.advantage_weighting = data_config, settings
+    config = ExperimentConfig.from_dict({"training": {"objective": "iql_fm"}})
+    config.dataset = data_config
+    config.advantage_weighting = replace(settings, normalization="none")
     config.training = replace(config.training, num_steps=2, max_updates=1, batch_size=3, num_workers=0, device="cpu")
     config.amp.enabled = config.ema.enabled = config.logging.progress_bar = False
     config.scheduler.warmup_steps = 0
