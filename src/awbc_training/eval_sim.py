@@ -75,7 +75,7 @@ def validate_video_camera(env, camera):
 
 
 def rollout(env, policy, mapping, *, seed, noise_seed, action_fps, max_control_ticks,
-            video_path=None, video_camera="eye_rgb"):
+            video_path=None, video_camera="eye_rgb", recording=None):
     """Run one episode using the same reset targets and RNG throughout."""
     result = {"seed": seed, "noise_seed": noise_seed, "success": False, "control_ticks": 0, "inference_calls": 0}
     stage = "reset"
@@ -86,6 +86,10 @@ def rollout(env, policy, mapping, *, seed, noise_seed, action_fps, max_control_t
         if video is not None:
             stage = "video_finalize"
             video.finish()
+        if recording is not None:
+            stage = "lerobot_finalize"
+            result["dataset_episode_index"] = recording.finish(env, observation)
+            result["dataset_path"] = "lerobot"
         return dict(result, **outcome)
 
     try:
@@ -122,11 +126,25 @@ def rollout(env, policy, mapping, *, seed, noise_seed, action_fps, max_control_t
                 raise ValueError(f"Policy action chunk must be finite with shape {shape}, got {actions.shape}")
             for action in actions[0]:
                 command = mapping.command(target, action)
+                if recording is not None:
+                    stage = "lerobot_observation"
+                    export_frame = recording.observe(env, observation)
+                    export_reward = 0.
+                    applied_action = None
                 stage = "step"
                 for tick in range(repeat):
                     stage = "step"
-                    observation, _, terminated, truncated, info = env.step(command)
+                    observation, reward, terminated, truncated, info = env.step(command)
                     result["control_ticks"] += 1
+                    ending = (info["success"] or terminated or truncated
+                              or result["control_ticks"] >= max_control_ticks)
+                    if recording is not None:
+                        stage = "lerobot_record"
+                        if applied_action is None:
+                            applied_action = np.asarray(env.last_applied_action).copy()
+                        export_reward += float(reward)
+                        if tick == repeat - 1 or ending:
+                            recording.add(export_frame, applied_action, export_reward, bool(ending))
                     if video is not None and (tick == repeat - 1 or info["success"] or terminated or truncated
                                               or result["control_ticks"] >= max_control_ticks):
                         stage = "video_capture"
@@ -139,6 +157,11 @@ def rollout(env, policy, mapping, *, seed, noise_seed, action_fps, max_control_t
                         return finish(termination_reason="max_control_ticks")
         return finish(termination_reason="max_control_ticks")
     except Exception as exception:
+        if recording is not None:
+            try:
+                recording.abort()
+            except Exception as cleanup_error:
+                result["dataset_cleanup_error"] = _error("lerobot_cleanup", cleanup_error)
         if video is not None:
             try:
                 video.abort()
@@ -222,6 +245,7 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--save-video", action="store_true", help="Save an MP4 for each completed episode")
     parser.add_argument("--video-camera", default="eye_rgb", help="Simulation RGB camera to record (default: eye_rgb)")
+    parser.add_argument("--save-lerobot", action="store_true", help="Export basic LeRobot v3 data to <output-dir>/lerobot")
     args = parser.parse_args(argv)
     if min(args.seed, args.noise_seed) < 0:
         parser.error("seed and noise-seed must be nonnegative")
@@ -230,6 +254,7 @@ def main(argv=None):
     frequency = None
     mapping_json = None
     env = None
+    recording = None
     try:
         stage = "load_policy"
         policy = load_policy(args.checkpoint, use_ema=args.weights == "ema", device=args.device)
@@ -246,12 +271,17 @@ def main(argv=None):
         if args.save_video:
             stage = "video_camera"
             validate_video_camera(env, args.video_camera)
+        if args.save_lerobot:
+            stage = "lerobot_setup"
+            from .lerobot_recording import LeRobotRecording
+
+            recording = LeRobotRecording(args.output_dir / "lerobot", mapping, frequency)
         for offset in range(args.episodes):
             video_relative = Path("videos") / f"seed_{args.seed + offset}.mp4"
             record = rollout(env, policy, mapping, seed=args.seed + offset, noise_seed=args.noise_seed + offset,
                              action_fps=frequency, max_control_ticks=args.max_control_ticks,
                              video_path=args.output_dir / video_relative if args.save_video else None,
-                             video_camera=args.video_camera)
+                             video_camera=args.video_camera, recording=recording)
             if args.save_video and record["termination_reason"] != "error":
                 record["video_path"] = video_relative.as_posix()
             records.append(record)
@@ -261,6 +291,11 @@ def main(argv=None):
     except Exception as exception:
         errors.append(_error(stage, exception))
     finally:
+        if recording is not None:
+            try:
+                recording.close()
+            except Exception as exception:
+                errors.append(_error("lerobot_close", exception))
         if env is not None:
             try:
                 env.close()

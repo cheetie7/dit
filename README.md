@@ -480,6 +480,22 @@ MUJOCO_GL=egl PYOPENGL_PLATFORM=egl "<PYTHON_ENV>/bin/python" -m awbc_training.e
 
 结果在 actor_run/sim_eval/step_XXXXXXXX/，包含 actor.pt、evaluation.json、stdout.log、stderr.log 和 results/。日志记录成功率、成功和完成条数、完整性及耗时。异常或超时后训练继续，该次成功率为 null。训练与评测共用 GPU 时，训练模型及优化器仍占用显存。
 
+### 推理轨迹导出为 LeRobot v3
+
+独立评测命令增加 `--save-lerobot`，会在 `<output-dir>/lerobot` 生成 `data/`、`videos/`、`meta/`（包含 episode 索引、任务和统计）。评测 Python 环境需安装 `lerobot==0.4.4`，可在兼容环境中运行 `python -m pip install -e '.[lerobot]'`；simulation-simple 环境已包含此依赖。
+
+```bash
+MUJOCO_GL=egl PYOPENGL_PLATFORM=egl "<PYTHON_ENV>/bin/python" -m awbc_training.eval_sim \
+  --checkpoint "<CHECKPOINT.pt>" --weights ema --device cuda \
+  --dataset-root "<TRAINING_DATASET>" --simulation-root "<SIMULATION_ROOT>" \
+  --mapping configs/eval_sim_block_insertion.json \
+  --episodes 1 --save-lerobot --save-video --output-dir "<NEW_OUTPUT_DIR>"
+```
+
+数据频率使用 action FPS（导出要求整数），记录完整 44 维状态、16 维实际执行动作及 mapping 中的全部 RGB 相机。`--video-camera` 只控制独立预览视频，不影响数据集相机。每个动作保持周期的奖励求和；提前结束的短周期也会保存。末帧保留终态观测，动作填零并以 `annotation.action_valid=false` 标记；其余动作有效。DiT 读取器以 N 帧对应 N−1 个 transition 的约定读取，不将末帧占位动作作为训练目标。重置即成功的单帧 episode 无有效 transition，训练时应排除。
+
+成功和正常结束的失败 episode 均保存，rollouts.jsonl 包含 `dataset_path` 和 `dataset_episode_index`。推理异常时丢弃当前 episode 缓冲，保留已完成 episode。导出编码或写盘错误会记录到 errors.jsonl，该数据集须检查后再用于训练。这里只导出基础轨迹和动作有效性标记，不生成 RoboMeter、advantage、进度或 IQL 标签。普通 policy 训练请关闭 advantage weighting；IQL 标签仍需另行准备。
+
 ## 11. 离线推理
 
 ~~~python
