@@ -344,6 +344,7 @@ iql_dense_awbc.json 读取 Dense critic 标签，并额外融合原始无折扣�
 ├── advantage_analysis/
 ├── checkpoints/
 │   ├── latest_checkpoint.pt
+│   ├── best_checkpoint.pt           # 最高仿真成功率，仅在完整评估后生成
 │   └── step_XXXXXXXX.pt
 └── sim_eval/                         # 启用仿真验证时生成
 ~~~
@@ -479,6 +480,8 @@ MUJOCO_GL=egl PYOPENGL_PLATFORM=egl "<PYTHON_ENV>/bin/python" -m awbc_training.e
 默认关闭仿真验证。以上配置在第 10000 次更新首次评测，然后为 15000、20000……。训练结束且达到 start_step 时补评最终 step，恢复后去重。低于开始步数的短训练不会启动仿真。普通离线 FM 验证单独由 validation 配置管理。
 
 结果在 actor_run/sim_eval/step_XXXXXXXX/，包含 actor.pt、evaluation.json、stdout.log、stderr.log 和 results/。日志记录成功率、成功和完成条数、完整性及耗时。异常或超时后训练继续，该次成功率为 null。训练与评测共用 GPU 时，训练模型及优化器仍占用显存。
+
+每次完整评估后，成功率创下新高就将该步的完整训练状态保存到 `checkpoints/best_checkpoint.pt`。成功率相同时保留较早的 checkpoint，异常或不完整的评估不参与比较。日志记录 `sim/best_success_rate` 和 `sim/best_step`，checkpoint 内的 `best_sim_eval` 同时记录评估使用的 `raw` 或 `ema`。可用该文件续训，或按记录的权重类型做推理。在同一个实验目录续训时会继续比较已有的最佳成绩。
 
 ### 推理轨迹导出为 LeRobot v3
 

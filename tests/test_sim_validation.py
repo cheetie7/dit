@@ -1,4 +1,5 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -9,6 +10,8 @@ import torch
 from awbc_training.config import SimEvalConfig
 from awbc_training.runtime import rng_state
 from awbc_training.sim_validation import evaluate_snapshot
+from awbc_training.trainer import Trainer
+from test_training import ToyPolicy
 from test_training import trainer
 
 
@@ -50,10 +53,50 @@ def test_final_step_runs_once_without_changing_training(tmp_path, monkeypatch):
     evaluated = enable(trainer(tmp_path, "evaluated", num_steps=3, max_updates=3))
     evaluated.fit()
     assert evaluated.last_sim_eval_step == 3
+    assert not evaluated.best_checkpoint.exists()
     for key, parameter in plain.policy.state_dict().items():
         torch.testing.assert_close(parameter, evaluated.policy.state_dict()[key], rtol=0, atol=0)
     for run in (plain, evaluated):
         run.logger.close()
+
+
+def test_best_checkpoint_survives_retention_and_resume_from_an_older_step(tmp_path, monkeypatch):
+    outcomes = iter([(True, 0.0), (True, 0.5), (True, 0.25), (True, 0.5), (False, None)])
+
+    def evaluate(run):
+        complete, rate = next(outcomes)
+        return {"sim/complete": complete, "sim/success_rate": rate}
+
+    monkeypatch.setattr("awbc_training.trainer.evaluate_snapshot", evaluate)
+    first = trainer(tmp_path, "best", n=4, num_steps=4, max_updates=2, checkpoint_steps=1)
+    first.config.sim_eval = SimEvalConfig(enabled=True, update_interval=1)
+    first.config.checkpoint.keep_last_n = 2
+    first.fit()
+    first.logger.close()
+    best = torch.load(first.best_checkpoint, weights_only=False)
+    assert best["best_sim_eval"] == {"global_step": 2, "success_rate": 0.5, "weights": "ema"}
+    assert (best["epoch"], best["batch_in_epoch"], best["global_step"]) == (2, 0, 2)
+    assert best["optimizer"]["state"] and best["scheduler"]["last_epoch"] == 2
+    for key, tensor in first.ema.policy.state_dict().items():
+        torch.testing.assert_close(best["ema"]["policy"][key], tensor)
+
+    old = torch.load(first.best_checkpoint.with_name("step_00000001.pt"), weights_only=False)
+    assert old["best_sim_eval"]["success_rate"] == 0.0
+    config = deepcopy(first.config)
+    config.training.max_updates = 4
+    config.checkpoint.keep_last_n = 1
+    resumed = Trainer(config, ToyPolicy(), first.train_dataset, first.val_dataset, first.stats, first.manifest,
+                      first.directory, first.device, resume_state=old)
+    result = resumed.fit()
+    resumed.logger.close()
+    assert result["best_sim_eval"] == best["best_sim_eval"]
+    saved = torch.load(resumed.best_checkpoint, weights_only=False)
+    assert saved["global_step"] == 2
+    for key in best["policy"]:
+        torch.testing.assert_close(saved["policy"][key], best["policy"][key])
+    latest = torch.load(resumed.best_checkpoint.with_name("latest_checkpoint.pt"), weights_only=False)
+    assert latest["global_step"] == 4 and latest["best_sim_eval"] == best["best_sim_eval"]
+    assert [path.name for path in resumed.best_checkpoint.parent.glob("step_*.pt")] == ["step_00000004.pt"]
 
 
 @pytest.mark.parametrize(("start", "expected"), [(2, [2, 4, 5]), (6, [])])

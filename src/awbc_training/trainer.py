@@ -9,7 +9,7 @@ from tqdm.contrib.logging import logging_redirect_tqdm
 
 from awbc_models.euler import synchronize
 from awbc_models.dense_awbc_weighting import DenseAWBCWeighting
-from .checkpoint import save_checkpoint
+from .checkpoint import atomic_save, save_checkpoint
 from .config import IQL_OBJECTIVES, WEIGHTED_OBJECTIVES
 from .ema import EMA
 from .logging import ExperimentLogger
@@ -48,6 +48,8 @@ class Trainer:
         self.last_validation = {}
         self.last_sim_eval_step = -1
         self.last_sim_eval = {}
+        self.best_sim_eval = None
+        self.best_checkpoint = directory / "checkpoints/best_checkpoint.pt"
         objective = config.training.objective
         if objective not in ("fm", *WEIGHTED_OBJECTIVES):
             raise ValueError(f"training.objective must be one of {('fm', *WEIGHTED_OBJECTIVES)}")
@@ -69,6 +71,10 @@ class Trainer:
         self.epoch_weighted_sum = self.epoch_weight_sum = 0.
         if resume_state is not None:
             self.load_state(resume_state)
+            # The best evaluation can be newer than the checkpoint used to resume.
+            if self.best_checkpoint.is_file():
+                self.best_sim_eval = torch.load(self.best_checkpoint, map_location="cpu", weights_only=False,
+                                                mmap=True)["best_sim_eval"]
         self.logger = ExperimentLogger(directory, config, resume=resume_state is not None,
                                        extra_columns=(*DENSE_WEIGHT_METRICS, *SIM_METRICS))
         self.summary = optimizer_summary(self.policy, self.optimizer)
@@ -143,7 +149,8 @@ class Trainer:
                 "epoch_awr_rows": self.epoch_awr_rows, "epoch_weighted_sum": self.epoch_weighted_sum,
                 "epoch_weight_sum": self.epoch_weight_sum,
                 "last_validation_step": self.last_validation_step, "last_validation": self.last_validation,
-                "last_sim_eval_step": self.last_sim_eval_step, "last_sim_eval": self.last_sim_eval}
+                "last_sim_eval_step": self.last_sim_eval_step, "last_sim_eval": self.last_sim_eval,
+                "best_sim_eval": self.best_sim_eval}
 
     def load_state(self, state):
         original = state["config"]["training"]
@@ -209,7 +216,15 @@ class Trainer:
     def _sim_evaluate_and_log(self):
         self.last_sim_eval = evaluate_snapshot(self)
         self.last_sim_eval_step = self.global_step
-        self.logger.log({"epoch": self.epoch, "global_step": self.global_step, **self.last_sim_eval})
+        rate = self.last_sim_eval["sim/success_rate"]
+        if self.last_sim_eval["sim/complete"] and (self.best_sim_eval is None or rate > self.best_sim_eval["success_rate"]):
+            self.best_sim_eval = {"global_step": self.global_step, "success_rate": rate,
+                                  "weights": self.config.sim_eval.weights}
+            self.best_checkpoint.parent.mkdir(exist_ok=True)
+            atomic_save(self.state_dict(), self.best_checkpoint)
+        best = ({"sim/best_success_rate": self.best_sim_eval["success_rate"],
+                 "sim/best_step": self.best_sim_eval["global_step"]} if self.best_sim_eval is not None else {})
+        self.logger.log({"epoch": self.epoch, "global_step": self.global_step, **self.last_sim_eval, **best})
 
     def fit(self):
         with logging_redirect_tqdm(loggers=[self.logger.logger]), tqdm(
@@ -235,6 +250,7 @@ class Trainer:
             window_weighted_sum = window_weight_sum = 0.
             window_awr_rows = []
             step_checkpoint_due = False
+            sim_eval_due = False
             for index, batch in enumerate(loader, start=start_batch):
                 data_time = perf_counter()-end
                 start = perf_counter()
@@ -349,9 +365,9 @@ class Trainer:
                     if updated and validation_interval and self.global_step % validation_interval == 0:
                         self._validate_and_log()
                     sim = self.config.sim_eval
-                    if (updated and sim.enabled and self.global_step >= sim.start_step
-                            and (self.global_step - sim.start_step) % sim.update_interval == 0
-                            and self.last_sim_eval_step != self.global_step):
+                    sim_eval_due = (updated and sim.enabled and self.global_step >= sim.start_step
+                                    and (self.global_step - sim.start_step) % sim.update_interval == 0)
+                    if sim_eval_due and index+1 < len(batches) and self.last_sim_eval_step != self.global_step:
                         self._sim_evaluate_and_log()
                     stop_requested = ((config.max_updates is not None and self.global_step >= config.max_updates)
                                       or (config.num_steps is not None and self.global_step >= self.total_steps))
@@ -383,9 +399,6 @@ class Trainer:
             final_validation_due = finished and (validation.update_interval or validation.interval)
             if (epoch_validation_due or final_validation_due) and self.last_validation_step != self.global_step:
                 self._validate_and_log()
-            if (finished and self.config.sim_eval.enabled and self.global_step >= self.config.sim_eval.start_step
-                    and self.last_sim_eval_step != self.global_step):
-                self._sim_evaluate_and_log()
             if self.last_validation_step == self.global_step:
                 epoch_metrics.update(self.last_validation)
             self.logger.log(epoch_metrics)
@@ -395,10 +408,15 @@ class Trainer:
                 self.epoch_loss_sum = self.epoch_samples = self.epoch_seconds = 0
                 self.epoch_awr_rows = []
                 self.epoch_weighted_sum = self.epoch_weight_sum = 0.
+            sim = self.config.sim_eval
+            if (sim.enabled and self.global_step >= sim.start_step and self.last_sim_eval_step != self.global_step
+                    and (sim_eval_due or finished)):
+                self._sim_evaluate_and_log()
             checkpoint = self.config.checkpoint
             periodic = (not checkpoint.update_interval and completed and checkpoint.save_interval
                         and self.epoch % checkpoint.save_interval == 0)
             if not checkpoint.update_interval or step_checkpoint_due or finished:
                 self.save(periodic=periodic, step_periodic=step_checkpoint_due)
         return {"global_step": self.global_step, "epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch,
-                "validation": self.last_validation, "ema_updates": self.ema.num_updates if self.ema else 0}
+                "validation": self.last_validation, "ema_updates": self.ema.num_updates if self.ema else 0,
+                "best_sim_eval": self.best_sim_eval}
