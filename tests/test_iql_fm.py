@@ -253,3 +253,58 @@ def test_iql_cli_validation_resume_and_inference(critic_export, tmp_path, monkey
     loaded = load_policy(checkpoint, device="cpu")
     assert not loaded.training and loaded.config.dit.action_horizon == 4
     torch.testing.assert_close(loaded.dit.velocity_head.weight, final["policy"]["dit.velocity_head.weight"])
+
+
+@pytest.mark.parametrize(("weight_args", "expected"), [([], 1.0), (["--init-actor-weights", "ema"], 2.0)])
+def test_iql_cli_initializes_new_run_from_actor(critic_export, tmp_path, monkeypatch, weight_args, expected):
+    dataset, train, _, _, _, metadata, labels = critic_export
+    config = ExperimentConfig.from_dict({
+        "training": {"objective": "iql_fm", "num_steps": 1, "batch_size": 2, "num_workers": 0, "device": "cpu"},
+        "amp": {"enabled": False}, "logging": {"progress_bar": False, "use_wandb": False},
+    })
+    config.dataset, config.advantage_weighting = dataset, labels
+    tiny, _ = tiny_policy()
+    config.policy = asdict(tiny.config)
+    for field in ("camera_names", "normalization_stats_path"):
+        config.policy.pop(field)
+    config.policy["dit"].pop("action_dim")
+    config.policy["dit"]["action_horizon"] = config.policy["n_action_steps"] = 4
+    config.policy["image_preprocess"]["size"] = [24, 32]
+    info = json.loads((Path(dataset.root) / "meta/info.json").read_text())
+    source_config = config.policy_configuration(info)
+    source = FlowMatchingPolicy(source_config, stats=train.dataset.stats)
+    parameter = "dit.velocity_head.bias"
+    raw = source.state_dict()
+    raw[parameter] = torch.ones_like(raw[parameter])
+    raw["action_normalizer.minimum"] = torch.full_like(raw["action_normalizer.minimum"], -999.)
+    ema = {**raw, parameter: torch.full_like(raw[parameter], 2.)}
+    actor = tmp_path / "actor.pt"
+    torch.save({"policy_config": asdict(source_config), "policy": raw, "ema": {"policy": ema},
+                "global_step": 9000, "optimizer": {"not_a_new_optimizer": True}}, actor)
+    config_path = tmp_path / "train.json"
+    config.to_json(config_path)
+    output = tmp_path / "new_run"
+    args = ["awbc-train", "--config", str(config_path), "--run-dir", str(output),
+            "--init-actor-checkpoint", str(actor), *weight_args]
+    original_fit = Trainer.fit
+
+    def check_initialization(trainer):
+        assert trainer.global_step == trainer.ema.num_updates == 0
+        assert not trainer.optimizer.state and trainer.scheduler.last_epoch == 0
+        assert trainer.manifest["iql_critic_checkpoint"] == metadata["checkpoint"]
+        actual = trainer.policy.state_dict()[parameter]
+        torch.testing.assert_close(actual, torch.full_like(actual, expected))
+        torch.testing.assert_close(trainer.ema.policy.state_dict()[parameter], actual)
+        torch.testing.assert_close(trainer.policy.action_normalizer.minimum,
+                                   torch.tensor(trainer.stats["action"]["min"], dtype=torch.float32))
+        return original_fit(trainer)
+
+    monkeypatch.setattr(Trainer, "fit", check_initialization)
+    monkeypatch.setattr("sys.argv", args)
+    main()
+    final = torch.load(output / "checkpoints/latest_checkpoint.pt", weights_only=False)
+    assert final["global_step"] == 1
+    saved_metadata = json.loads((output / "metadata.json").read_text())
+    assert saved_metadata["actor_initialization"] == {
+        "path": str(actor.resolve()), "global_step": 9000, "weights": "ema" if weight_args else "raw",
+    }

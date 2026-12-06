@@ -310,6 +310,17 @@ awbc-train --config configs/iql_fm.local.json
 
 configs/*.local.json 由 Git 忽略。修改既有配置即可使用，不需要修改训练源码。
 
+已有 FM 或 IQL actor 时，可以用其权重初始化新的 `iql_fm` 实验。保留新配置中的 critic Advantage 路径，并指定新的输出目录。
+
+~~~bash
+awbc-train --config configs/iql_fm.json \
+  --init-actor-checkpoint /path/to/actor/checkpoints/best_checkpoint.pt \
+  --init-actor-weights ema \
+  --run-dir outputs/iql_fm_from_actor
+~~~
+
+权重类型默认 `raw`，选择 `ema` 时源文件必须含 EMA 权重。源 actor 与新配置的网络结构、相机顺序、状态及动作列选择和 horizon 应一致。新实验使用自己的归一化统计和 Advantage 标签，optimizer、scheduler、EMA 和更新步数从头初始化。初始化来源记录在 `metadata.json`。`--init-actor-checkpoint` 与 `--resume` 互斥。
+
 当前 policy 默认预测 10 步、执行前 8 步。policy.n_action_steps 控制执行块长度，想一次执行全部预测动作可设为 horizon。动作先在归一化空间生成，再按 checkpoint 中保存的动作统计反归一化。
 
 | Policy 字段 | 用途 |

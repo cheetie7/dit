@@ -27,13 +27,39 @@ def timestamp():
     return datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d-%H%M%S-%f")
 
 
+def actor_initialization(path, weights, policy_config):
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    if "policy_config" not in state or "policy" not in state:
+        raise ValueError("Actor initialization requires a DiT policy checkpoint")
+    source = FlowMatchingPolicyConfig.from_dict(state["policy_config"])
+    for field in ("camera_names", "state_indices", "raw_state_dim", "action_indices", "raw_action_dim",
+                  "observation", "dit"):
+        if getattr(source, field) != getattr(policy_config, field):
+            raise ValueError(f"Actor checkpoint {field} differs from the new policy configuration")
+    if source.vision.d_model != policy_config.vision.d_model:
+        raise ValueError("Actor checkpoint vision.d_model differs from the new policy configuration")
+    if (source.action_fps is not None and policy_config.action_fps is not None
+            and source.action_fps != policy_config.action_fps):
+        raise ValueError("Actor checkpoint action_fps differs from the new policy configuration")
+    if weights == "ema" and not state.get("ema"):
+        raise ValueError("Actor checkpoint has no EMA weights; use --init-actor-weights raw")
+    selected = state["ema"]["policy"] if weights == "ema" else state["policy"]
+    provenance = {"path": str(path.resolve()), "weights": weights, "global_step": state.get("global_step")}
+    return selected, provenance
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
-    parser.add_argument("--resume", type=Path)
+    initialization = parser.add_mutually_exclusive_group()
+    initialization.add_argument("--resume", type=Path)
+    initialization.add_argument("--init-actor-checkpoint", type=Path, help="Initialize a new run from actor weights")
+    parser.add_argument("--init-actor-weights", choices=("raw", "ema"), help="Actor weights to load (default: raw)")
     parser.add_argument("--set", dest="overrides", action="append", default=[])
     parser.add_argument("--run-dir", type=Path)
     args = parser.parse_args()
+    if args.init_actor_weights and not args.init_actor_checkpoint:
+        parser.error("--init-actor-weights requires --init-actor-checkpoint")
     state = torch.load(args.resume, map_location="cpu", weights_only=False) if args.resume else None
     if args.config:
         config = ExperimentConfig.from_json(args.config, args.overrides)
@@ -53,6 +79,12 @@ def main():
     info = json.loads((Path(config.dataset.root) / "meta/info.json").read_text())
     policy_config = (FlowMatchingPolicyConfig.from_dict(state["policy_config"]) if state is not None
                      else config.policy_configuration(info))
+    initial_weights = initialization_metadata = None
+    if args.init_actor_checkpoint:
+        initial_weights, initialization_metadata = actor_initialization(
+            args.init_actor_checkpoint, args.init_actor_weights or "raw", policy_config)
+        print(f"Actor initialization: {initialization_metadata['path']} ({initialization_metadata['weights']})",
+              flush=True)
     horizon = policy_config.dit.action_horizon
     objective = config.training.objective
     if state is not None and objective in IQL_OBJECTIVES:
@@ -96,6 +128,17 @@ def main():
         train = Subset(train, list(range(count))*config.training.overfit_batches)
         manifest["overfit_one_batch_size"] = count
         manifest["overfit_batches"] = config.training.overfit_batches
+    # Saved actor weights include the backbone.
+    if state is not None or initial_weights is not None:
+        policy_config.vision.pretrained = False
+    model = FlowMatchingPolicy(policy_config, stats=stats)
+    if initial_weights is not None:
+        # Dataset samples and inference must use the same new-run normalization.
+        normalizers = ("action_normalizer.", "state_normalizer.")
+        weights = {key: value for key, value in initial_weights.items() if not key.startswith(normalizers)}
+        weights.update({key: value for key, value in model.state_dict().items() if key.startswith(normalizers)})
+        model.load_state_dict(weights)
+        del initial_weights, weights
     if args.resume:
         directory = args.resume.resolve().parent.parent
     else:
@@ -112,15 +155,13 @@ def main():
                     "source_sha256": {f"{package}/{p.name}": hashlib.sha256(p.read_bytes()).hexdigest()
                                       for package in ("awbc_data", "awbc_models", "awbc_training")
                                       for p in files(package).iterdir() if p.name.endswith(".py")}}
+        if initialization_metadata is not None:
+            metadata["actor_initialization"] = initialization_metadata
         (directory / "metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
     config.to_json(directory / (f"resume_config_{timestamp()}.json" if args.resume else "config.json"))
     policy_config.normalization_stats_path = str((directory / "normalization_stats.json").resolve())
     if not args.resume:
         policy_config.to_json(directory / "policy_config.json")
-    # Resume weights already contain the backbone; initializing it needs no ImageNet download.
-    if state is not None:
-        policy_config.vision.pretrained = False
-    model = FlowMatchingPolicy(policy_config, stats=stats)
     trainer = Trainer(config, model, train, val, stats, manifest, directory,
                       resolve_device(config.training.device), resume_state=state, weighting=weighting)
     (directory / (f"resume_optimizer_{timestamp()}.json" if args.resume else "optimizer.json")).write_text(
