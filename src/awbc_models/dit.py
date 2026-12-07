@@ -82,11 +82,11 @@ class ConditionalDiTBlock(nn.Module):
         nn.init.zeros_(self.adaLN_modulation[-1].bias)
 
     def forward(self, x, timestep_condition, observation_memory, observation_pos=None,
-                observation_padding_mask=None):
+                observation_padding_mask=None, *, action_padding_mask=None):
         shift_sa, scale_sa, gate_sa, shift_ca, scale_ca, gate_ca, shift_mlp, scale_mlp, gate_mlp = (
             self.adaLN_modulation(timestep_condition).chunk(9, dim=-1))
         h = modulate(self.norm1(x), shift_sa, scale_sa)
-        self_out = self.self_attn(h, h, h, need_weights=False)[0]
+        self_out = self.self_attn(h, h, h, key_padding_mask=action_padding_mask, need_weights=False)[0]
         x = x + gate_sa.unsqueeze(1) * self_out
         query = modulate(self.norm2(x), shift_ca, scale_ca)
         key = observation_memory if observation_pos is None else observation_memory + observation_pos
@@ -140,11 +140,15 @@ class ConditionalDiT(nn.Module):
         nn.init.zeros_(self.velocity_head.bias)
 
     def forward(self, noisy_action, timestep, observation_memory, observation_pos=None,
-                observation_padding_mask=None):
+                observation_padding_mask=None, *, action_padding_mask=None):
+        if action_padding_mask is not None and (action_padding_mask.shape != noisy_action.shape[:2]
+                                                or action_padding_mask.dtype != torch.bool):
+            raise ValueError("action_padding_mask must be a boolean tensor of shape [B,H]")
         x = self.action_proj(noisy_action) + self.action_pos_embed
         condition = self.timestep_embedder(timestep)
         for block in self.blocks:
-            x = block(x, condition, observation_memory, observation_pos, observation_padding_mask)
+            x = block(x, condition, observation_memory, observation_pos, observation_padding_mask,
+                      action_padding_mask=action_padding_mask)
         return self.velocity_head(self.final_layer(x, condition))
 
     def parameter_counts(self):

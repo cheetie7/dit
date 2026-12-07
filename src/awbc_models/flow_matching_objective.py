@@ -71,6 +71,6 @@ class FlowMatchingObjective(nn.Module):
         path = self.prepare_training_pair(action, noise, timestep)
         prediction = dit(noisy_action=path["noisy_action"], timestep=path["timestep"],
                          observation_memory=observation_memory, observation_pos=observation_pos,
-                         observation_padding_mask=observation_padding_mask)
+                         observation_padding_mask=observation_padding_mask, action_padding_mask=action_padding_mask)
         losses = self.compute_loss(prediction, path["target_velocity"], action_padding_mask, sample_weight)
         return {**path, "predicted_velocity": prediction, **losses}

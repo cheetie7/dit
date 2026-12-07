@@ -106,6 +106,34 @@ def test_padding_uses_valid_element_denominator():
     assert torch.count_nonzero(output["elementwise_loss"][mask]) == 0
 
 
+def test_padded_actions_cannot_affect_valid_predictions_or_gradients():
+    torch.manual_seed(7)
+    config = ConditionalDiTConfig(action_dim=3, action_horizon=4, hidden_dim=32, num_layers=2,
+                                  num_heads=4, ff_dim=64, dropout=0)
+    model = ConditionalDiT(config)
+    # Open the self-attention gates and output head so the test detects token leakage.
+    with torch.no_grad():
+        for block in model.blocks:
+            block.adaLN_modulation[-1].bias[64:96] = 1
+        model.velocity_head.weight.normal_(std=0.1)
+    action = torch.randn(2, 4, 3, requires_grad=True)
+    noise = torch.randn_like(action)
+    memory = torch.randn(2, 5, 32)
+    mask = torch.tensor([[False, False, True, True], [False, False, False, False]])
+    changed_action = action.detach() + 5 * mask.unsqueeze(-1)
+    changed_noise = noise - 3 * mask.unsqueeze(-1)
+    objective = FlowMatchingObjective()
+    timestep = torch.full((2,), 0.5)
+    original = objective(model, action, memory, action_padding_mask=mask, noise=noise, timestep=timestep)
+    changed = objective(model, changed_action, memory, action_padding_mask=mask, noise=changed_noise,
+                        timestep=timestep)
+    torch.testing.assert_close(original["predicted_velocity"][~mask], changed["predicted_velocity"][~mask])
+    torch.testing.assert_close(original["loss"], changed["loss"])
+    original["loss"].backward()
+    assert torch.count_nonzero(action.grad[mask]) == 0
+    assert torch.count_nonzero(action.grad[~mask]) > 0
+
+
 def test_masked_values_and_zero_weight_have_zero_gradient():
     class FixedPrediction(nn.Module):
         def __init__(self):
