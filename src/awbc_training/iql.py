@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import ClassVar
 
@@ -16,7 +17,7 @@ from tqdm.auto import tqdm
 from awbc_data import ImagePreprocessConfig, RLChunkDataset
 from awbc_data.advantage import sample_metadata, window_key
 from awbc_data.state import action_selection, state_selection
-from awbc_models.iql_critic import IQLCritic, IQLCriticConfig
+from awbc_models.iql_critic import IQLCritic, IQLCriticConfig, SpatialVisualEncoder
 from .checkpoint import save_checkpoint
 from .config import DatasetConfig, LoggingConfig, apply_overrides
 from .data import prepare_datasets
@@ -55,10 +56,14 @@ class IQLConfig:
     checkpoint_interval: int = 5000
     checkpoint_keep_last_n: int = 5
     output_root: str = "outputs"
+    backbone_learning_rate: float = 1e-5
 
     def __post_init__(self):
         if type(self.checkpoint_keep_last_n) is not int or self.checkpoint_keep_last_n < 0:
             raise ValueError("checkpoint_keep_last_n must be a nonnegative integer")
+        rate = self.backbone_learning_rate
+        if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+            raise ValueError("backbone_learning_rate must be finite and positive")
 
     @classmethod
     def from_dict(cls, values):
@@ -189,13 +194,41 @@ def _check_data(state, stats, split, contract, model_config):
         raise ValueError("Critic architecture or initialization configuration differs from the checkpoint")
 
 
+def _critic_optimizer(head, encoder, learning_rate, backbone_learning_rate):
+    # Keep the legacy parameter order: head, ResNet, then optional projection.
+    groups = [{"params": head.parameters(), "lr": learning_rate}]
+    if isinstance(encoder, SpatialVisualEncoder):
+        groups.extend([{"params": encoder.backbone.parameters(), "lr": backbone_learning_rate},
+                       {"params": encoder.projection.parameters(), "lr": learning_rate}])
+    elif encoder is not None:
+        groups.append({"params": encoder.parameters(), "lr": backbone_learning_rate})
+    return torch.optim.Adam(groups, lr=learning_rate)
+
+
+def _load_critic_optimizer(optimizer, state, *, legacy):
+    if legacy and len(state["param_groups"]) == 1 and len(optimizer.param_groups) > 1:
+        old_group = state["param_groups"][0]
+        saved_ids = old_group["params"]
+        if len(saved_ids) != sum(len(group["params"]) for group in optimizer.param_groups):
+            raise ValueError("Legacy critic optimizer parameter count differs from the current optimizer")
+        groups, offset = [], 0
+        for group in optimizer.param_groups:
+            end = offset + len(group["params"])
+            groups.append({**old_group, "params": saved_ids[offset:end], "lr": group["lr"]})
+            offset = end
+        state = {**state, "param_groups": groups}
+    optimizer.load_state_dict(state)
+
+
 class IQLTrainer:
     def __init__(self, config, model, device):
         self.config = config
         self.model = model.to(device=device, dtype=torch.float32)
         self.device = device
-        self.v_optimizer = torch.optim.Adam(self.model.value_parameters(), lr=config.v_learning_rate)
-        self.q_optimizer = torch.optim.Adam(self.model.q_parameters(), lr=config.q_learning_rate)
+        self.v_optimizer = _critic_optimizer(self.model.v, getattr(self.model, "v_backbone", None),
+                                             config.v_learning_rate, config.backbone_learning_rate)
+        self.q_optimizer = _critic_optimizer(self.model.q, getattr(self.model, "q_backbone", None),
+                                             config.q_learning_rate, config.backbone_learning_rate)
         self.global_step = self.epoch = self.batch_in_epoch = 0
 
     def state_dict(self):
@@ -212,9 +245,12 @@ class IQLTrainer:
         for key, default in (("vision_encoder_mode", "shared_frozen"), ("vision_feature_mode", "avg_pool_2x2")):
             if state["config"].get(key, default) != getattr(self.config, key):
                 raise ValueError(f"Resume must keep the checkpoint's {key}")
+        legacy_optimizer = "backbone_learning_rate" not in state["config"]
+        if not legacy_optimizer and state["config"]["backbone_learning_rate"] != self.config.backbone_learning_rate:
+            raise ValueError("Resume must keep the checkpoint's backbone_learning_rate")
         self.model.load_state_dict(state["critic"])
-        self.v_optimizer.load_state_dict(state["v_optimizer"])
-        self.q_optimizer.load_state_dict(state["q_optimizer"])
+        _load_critic_optimizer(self.v_optimizer, state["v_optimizer"], legacy=legacy_optimizer)
+        _load_critic_optimizer(self.q_optimizer, state["q_optimizer"], legacy=legacy_optimizer)
         self.global_step = state["global_step"]
         self.epoch = state["epoch"]
         self.batch_in_epoch = state["batch_in_epoch"]

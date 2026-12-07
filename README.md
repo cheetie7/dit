@@ -164,6 +164,8 @@ python -m awbc_training.iql_dense train \
 
 ### 可选：分别训练 Q 和 V 的视觉编码器
 
+Sparse 和 Dense critic 的顶层 `backbone_learning_rate` 默认为 `1e-5`，用于可训练的 Q/V ResNet-18，可通过 `--set backbone_learning_rate=...` 配置。Q/V head 和 Spatial Softmax 的 50 维投影分别使用 `q_learning_rate` / `v_learning_rate`。共享冻结模式下没有 backbone optimizer 参数组。恢复旧 checkpoint 时会保留已有 Adam 状态，并对可训练 ResNet 应用当前配置的 backbone 学习率。
+
 两份 critic 配置默认 `vision_encoder_mode="shared_frozen"`，保持共享冻结 ResNet-18，兼容缺少此字段的旧 checkpoint。第一步解冻实验设置 `vision_encoder_mode="separate_trainable"`：Q1/Q2 共享一个可训练 ResNet-18，V 使用另一个独立可训练 ResNet-18，保留 FrozenBatchNorm；每个相机的特征仍池化至 2×2，再按相机顺序展平并拼接 state。两个编码器均使用 `pretrained` 指定的现有初始化方式。
 
 设置数据目录后，分别启动 sparse 或 dense 实验：

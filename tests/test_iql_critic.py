@@ -153,6 +153,11 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
     assert (first["global_step"], first["epoch"], first["batch_in_epoch"]) == (2, 0, 2)
     assert first["model_config"]["vision_encoder_mode"] == mode
     assert first["model_config"]["vision_feature_mode"] == feature_mode
+    expected_lrs = [3e-4] if mode == "shared_frozen" else [3e-4, 1e-5]
+    if feature_mode == "spatial_softmax":
+        expected_lrs.append(3e-4)
+    for key in ("q_optimizer", "v_optimizer"):
+        assert [group["lr"] for group in first[key]["param_groups"]] == expected_lrs
     if feature_mode == "avg_pool_2x2":
         first["config"].pop("vision_feature_mode")
         first["model_config"].pop("vision_feature_mode")
@@ -174,7 +179,8 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
     assert first["v_optimizer"]["state"] and first["q_optimizer"]["state"]
     assert first["rng_state"]["torch"].dtype == torch.uint8
     for override, pattern in (("seed=17", "checkpoint's seed"), ("gamma=0.9", "gamma"),
-                              ("dataset.train_stride=4", "train_stride"), ("action_horizon=5", "action_horizon")):
+                              ("dataset.train_stride=4", "train_stride"), ("action_horizon=5", "action_horizon"),
+                              ("backbone_learning_rate=2e-5", "backbone_learning_rate")):
         with pytest.raises(ValueError, match=pattern):
             main(["train", "--resume", str(checkpoint), "--set", override])
     labels[0]["success"] = False
@@ -183,10 +189,20 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
         main(["train", "--resume", str(checkpoint)])
     labels[0]["success"] = True
     path.write_text("".join(json.dumps(row) + "\n" for row in labels))
+
+    # Simulate the old optimizer layout while preserving Adam moments so the
+    # uninterrupted run below can verify exact parameter-to-state mapping.
+    first["config"].pop("backbone_learning_rate")
+    for key in ("q_optimizer", "v_optimizer"):
+        groups = first[key]["param_groups"]
+        first[key]["param_groups"] = [{**groups[0], "params": [p for group in groups for p in group["params"]]}]
+    torch.save(first, checkpoint)
     main(["train", "--resume", str(checkpoint), "--set", "num_steps=5", "--set", "checkpoint_keep_last_n=2"])
     assert sorted(path.name for path in checkpoint_dir.glob("step_*.pt")) == ["step_00000004.pt", "step_00000005.pt"]
     latest = checkpoint_dir / "latest_checkpoint.pt"
     resumed = torch.load(latest, weights_only=False)
+    for key in ("q_optimizer", "v_optimizer"):
+        assert [group["lr"] for group in resumed[key]["param_groups"]] == expected_lrs
     assert (resumed["global_step"], resumed["epoch"], resumed["batch_in_epoch"]) == (5, 1, 2)
     assert resumed["split"] == first["split"]
     metrics = [json.loads(line) for line in (directory / "metrics.jsonl").read_text().splitlines()]
