@@ -11,7 +11,7 @@ from awbc_models.iql_critic import IQLCritic, IQLCriticConfig
 from awbc_training.config import DatasetConfig
 from awbc_training.data import prepare_datasets
 from awbc_training.iql import IQLConfig, IQLTrainer, expectile_loss, main, td_target
-from awbc_training.iql_dense import IQLDenseConfig
+from awbc_training.iql_dense import IQLDenseConfig, main as dense_main
 from test_awbc_data import root
 
 
@@ -247,9 +247,47 @@ def test_cli_train_resume_and_export(root, tmp_path, mode, feature_mode):
     train.dataset.close()
 
     main(["train", "--resume", str(latest), "--set", "checkpoint_keep_last_n=0"])
-    assert list(checkpoint_dir.iterdir()) == [latest]
+    assert {p.name for p in checkpoint_dir.iterdir()} == {latest.name, "best_checkpoint.pt"}
     final = torch.load(latest, weights_only=False)
     assert (final["global_step"], final["config"]["checkpoint_keep_last_n"]) == (5, 0)
+
+
+@pytest.mark.parametrize("entry_point", [main, dense_main])
+def test_critic_best_checkpoint_uses_both_validation_losses(root, tmp_path, monkeypatch, entry_point):
+    ends = tmp_path / "ends.jsonl"
+    ends.write_text("".join(json.dumps(dict(episode_index=e, success=True, end_type="terminated", end_frame_index=13))
+                            + "\n" for e in (0, 1)))
+    config = {"dataset": {"root": str(root), "stratify_key": None}, "labels_path": str(ends), "pretrained": False,
+              "device": "cpu", "num_steps": 2, "batch_size": 1, "hidden_dims": [8], "action_horizon": 4,
+              "image_preprocess": {"size": [24, 32]}, "validation_interval": 1, "checkpoint_keep_last_n": 0,
+              "logging": {"use_wandb": False, "progress_bar": False}}
+    if entry_point is dense_main:
+        progress = tmp_path / "progress.jsonl"
+        progress.write_text("".join(json.dumps(dict(episode_index=e, relative_frame_index=f, progress_raw=0.5))
+                                    + "\n" for e in (0, 1) for f in (0, 13)))
+        config["progress_path"] = str(progress)
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps(config))
+    losses = iter([(0.25, 2.0), (0.5, 0.5), (0.0, 1.0), (0.25, 1.0)])
+
+    def validate(self, loader):
+        q_loss, v_loss = next(losses)
+        return {"val/q_loss": q_loss, "val/v_loss": v_loss}
+
+    monkeypatch.setattr(IQLTrainer, "validate", validate)
+    run = tmp_path / "critic"
+    entry_point(["train", "--config", str(config_path), "--run-dir", str(run)])
+    best = run / "checkpoints/best_checkpoint.pt"
+    latest = run / "checkpoints/latest_checkpoint.pt"
+    expected = {"metric": "val/loss", "loss": 1.0, "global_step": 2}
+    assert torch.load(best, weights_only=False)["best_validation"] == expected
+    entry_point(["train", "--resume", str(best), "--set", "num_steps=4"])
+    assert torch.load(best, weights_only=False)["global_step"] == 2
+    latest_state = torch.load(latest, weights_only=False)
+    assert latest_state["global_step"] == 4 and latest_state["best_validation"] == expected
+    output = run / "advantages.jsonl"
+    entry_point(["export", "--checkpoint", str(best), "--output", str(output)])
+    assert json.loads(output.with_suffix(".metadata.json").read_text())["checkpoint"]["global_step"] == 2
 
 
 @pytest.mark.parametrize("feature_mode", ["avg_pool_2x2", "spatial_softmax"])

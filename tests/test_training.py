@@ -116,7 +116,8 @@ def test_mid_epoch_resume_restores_optimizer_scheduler_ema_rng_and_data_cursor(t
         torch.testing.assert_close(value, resumed.policy.state_dict()[name], rtol=0, atol=0)
     for name, value in expected_ema["policy"].items():
         torch.testing.assert_close(value, resumed.ema.policy.state_dict()[name], rtol=0, atol=0)
-    assert not list((resumed.directory / "checkpoints").glob("*best*"))
+    best = torch.load(resumed.checkpoint_dir / "best_checkpoint.pt", weights_only=False)["best_validation"]
+    assert best["metric"] == "val/ema_loss" and best["loss"] <= resumed.last_validation["val/ema_loss"]
     resumed.logger.close()
 
 

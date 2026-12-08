@@ -32,7 +32,7 @@ outputs/<experiment>-<timestamp>/
     epoch_XXXX.pt               # 兼容的 epoch 保存模式
 ```
 
-Checkpoint 临时写入后原子替换，保留最近 N 个定期文件。启用训练内仿真评估时，`best_checkpoint.pt` 保存完整评估中成功率最高的训练状态。恢复全部训练状态及数据位置；AWR 同时恢复 normalizer buffers 和未完成 epoch 的诊断统计。已有 checkpoint 模块名保持兼容。外部数据需保持可访问，换机器时可以覆盖 dataset.root；变更数据内容/划分/统计会拒绝作为同一次实验恢复。
+Checkpoint 临时写入后原子替换，保留最近 N 个定期文件。`best_checkpoint.pt` 独立保存验证损失最低的训练状态，policy 启用 EMA 验证时按 `val/ema_loss` 选择，其余情况按 `val/loss` 选择。恢复全部训练状态及数据位置；AWR 同时恢复 normalizer buffers 和未完成 epoch 的诊断统计。已有 checkpoint 模块名保持兼容。外部数据需保持可访问，换机器时可以覆盖 dataset.root；变更数据内容/划分/统计会拒绝作为同一次实验恢复。
 
 训练预算支持 `training.num_steps`（成功的优化器更新次数）。设为整数时覆盖 num_epochs，scheduler 也使用这个总长度；null 时 `total_steps=ceil(ceil(N/batch_size)/accumulation)*num_epochs`。max_updates 是独立的诊断停止点，恢复时可延后，但保留原 scheduler 总长度。
 

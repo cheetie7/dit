@@ -48,12 +48,14 @@ def test_final_step_runs_once_without_changing_training(tmp_path, monkeypatch):
                         lambda run: {"sim/complete": False, "sim/success_rate": None})
     torch.manual_seed(40)
     plain = trainer(tmp_path, "plain", num_steps=3, max_updates=3)
+    plain.config.validation.interval = 0
     plain.fit()
     torch.manual_seed(40)
     evaluated = enable(trainer(tmp_path, "evaluated", num_steps=3, max_updates=3))
+    evaluated.config.validation.interval = 0
     evaluated.fit()
     assert evaluated.last_sim_eval_step == 3
-    assert not evaluated.best_checkpoint.exists()
+    assert not (evaluated.checkpoint_dir / "best_checkpoint.pt").exists()
     for key, parameter in plain.policy.state_dict().items():
         torch.testing.assert_close(parameter, evaluated.policy.state_dict()[key], rtol=0, atol=0)
     for run in (plain, evaluated):
@@ -61,27 +63,30 @@ def test_final_step_runs_once_without_changing_training(tmp_path, monkeypatch):
 
 
 def test_best_checkpoint_survives_retention_and_resume_from_an_older_step(tmp_path, monkeypatch):
-    outcomes = iter([(True, 0.0), (True, 0.5), (True, 0.25), (True, 0.5), (False, None)])
+    outcomes = iter([(True, 1.0), (False, None), (True, 0.25), (True, 0.5), (True, 1.0)])
+    losses = iter([2.0, 1.0, 1.5, 1.0, 3.0])
 
     def evaluate(run):
         complete, rate = next(outcomes)
         return {"sim/complete": complete, "sim/success_rate": rate}
 
     monkeypatch.setattr("awbc_training.trainer.evaluate_snapshot", evaluate)
-    first = trainer(tmp_path, "best", n=4, num_steps=4, max_updates=2, checkpoint_steps=1)
+    monkeypatch.setattr(Trainer, "validate", lambda self: {"val/loss": 0.0, "val/ema_loss": next(losses)})
+    first = trainer(tmp_path, "best", n=4, num_steps=4, max_updates=2, checkpoint_steps=1, validation_steps=1)
     first.config.sim_eval = SimEvalConfig(enabled=True, update_interval=1)
     first.config.checkpoint.keep_last_n = 2
     first.fit()
     first.logger.close()
-    best = torch.load(first.best_checkpoint, weights_only=False)
-    assert best["best_sim_eval"] == {"global_step": 2, "success_rate": 0.5, "weights": "ema"}
+    best_path = first.checkpoint_dir / "best_checkpoint.pt"
+    best = torch.load(best_path, weights_only=False)
+    assert best["best_validation"] == {"global_step": 2, "metric": "val/ema_loss", "loss": 1.0, "weights": "ema"}
     assert (best["epoch"], best["batch_in_epoch"], best["global_step"]) == (2, 0, 2)
     assert best["optimizer"]["state"] and best["scheduler"]["last_epoch"] == 2
     for key, tensor in first.ema.policy.state_dict().items():
         torch.testing.assert_close(best["ema"]["policy"][key], tensor)
 
-    old = torch.load(first.best_checkpoint.with_name("step_00000001.pt"), weights_only=False)
-    assert old["best_sim_eval"]["success_rate"] == 0.0
+    old = torch.load(first.checkpoint_dir / "step_00000001.pt", weights_only=False)
+    assert old["best_validation"]["loss"] == 2.0
     config = deepcopy(first.config)
     config.training.max_updates = 4
     config.checkpoint.keep_last_n = 1
@@ -89,14 +94,14 @@ def test_best_checkpoint_survives_retention_and_resume_from_an_older_step(tmp_pa
                       first.directory, first.device, resume_state=old)
     result = resumed.fit()
     resumed.logger.close()
-    assert result["best_sim_eval"] == best["best_sim_eval"]
-    saved = torch.load(resumed.best_checkpoint, weights_only=False)
+    assert result["best_validation"] == best["best_validation"]
+    saved = torch.load(best_path, weights_only=False)
     assert saved["global_step"] == 2
     for key in best["policy"]:
         torch.testing.assert_close(saved["policy"][key], best["policy"][key])
-    latest = torch.load(resumed.best_checkpoint.with_name("latest_checkpoint.pt"), weights_only=False)
-    assert latest["global_step"] == 4 and latest["best_sim_eval"] == best["best_sim_eval"]
-    assert [path.name for path in resumed.best_checkpoint.parent.glob("step_*.pt")] == ["step_00000004.pt"]
+    latest = torch.load(resumed.checkpoint_dir / "latest_checkpoint.pt", weights_only=False)
+    assert latest["global_step"] == 4 and latest["best_validation"] == best["best_validation"]
+    assert [path.name for path in resumed.checkpoint_dir.glob("step_*.pt")] == ["step_00000004.pt"]
 
 
 @pytest.mark.parametrize(("start", "expected"), [(2, [2, 4, 5]), (6, [])])

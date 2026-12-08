@@ -11,7 +11,7 @@ from .checkpoint import atomic_save
 
 
 SIM_METRICS = ("sim/success_rate", "sim/successes", "sim/completed_episodes", "sim/complete",
-               "sim/evaluation_seconds", "sim/best_success_rate", "sim/best_step")
+               "sim/evaluation_seconds")
 
 
 def evaluate_snapshot(trainer):

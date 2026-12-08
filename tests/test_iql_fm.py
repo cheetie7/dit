@@ -230,6 +230,9 @@ def test_iql_cli_validation_resume_and_inference(critic_export, tmp_path, monkey
     assert provenance["weight_configuration"]["normalization"] == "none"
     assert provenance["critic_checkpoint"] == metadata["checkpoint"]
     assert math.isfinite(first["last_validation"]["val/loss"])
+    best = torch.load(checkpoint.with_name("best_checkpoint.pt"), weights_only=False)
+    assert best["best_validation"] == {"metric": "val/loss", "loss": first["last_validation"]["val/loss"],
+                                       "global_step": 1, "weights": "raw"}
     resume = ["awbc-train", "--resume", str(checkpoint), "--set", "training.max_updates=null"]
     monkeypatch.setattr("sys.argv", resume + ["--set", "advantage_weighting.beta=2.0"])
     with pytest.raises(ValueError, match="original advantage normalization/weighting"):

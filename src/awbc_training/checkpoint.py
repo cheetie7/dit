@@ -1,3 +1,4 @@
+import math
 import os
 from pathlib import Path
 
@@ -9,6 +10,30 @@ def atomic_save(state, path):
     temporary = path.with_suffix(path.suffix + ".tmp")
     torch.save(state, temporary)
     os.replace(temporary, path)
+
+
+def load_best_validation(directory, metric):
+    path = directory / "best_checkpoint.pt"
+    if path.is_file():
+        state = torch.load(path, map_location="cpu", weights_only=False, mmap=True)
+        best = state.get("best_validation")
+        if best is not None and best["metric"] == metric:
+            return best
+    return None
+
+
+def save_best_validation(directory, best, *, metric, loss, state_dict, weights=None):
+    if not math.isfinite(loss):
+        raise FloatingPointError(f"Validation produced nonfinite {metric}")
+    if best is not None and loss >= best["loss"]:
+        return best
+    state = state_dict()
+    best = {"metric": metric, "loss": loss, "global_step": state["global_step"]}
+    if weights is not None:
+        best["weights"] = weights
+    directory.mkdir(parents=True, exist_ok=True)
+    atomic_save({**state, "best_validation": best}, directory / "best_checkpoint.pt")
+    return best
 
 
 def save_checkpoint(state, directory, epoch_number=None, keep_last_n=3, *, step_number=None):

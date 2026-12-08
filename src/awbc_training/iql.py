@@ -18,7 +18,7 @@ from awbc_data import ImagePreprocessConfig, RLChunkDataset
 from awbc_data.advantage import sample_metadata, window_key
 from awbc_data.state import action_selection, state_selection
 from awbc_models.iql_critic import IQLCritic, IQLCriticConfig, SpatialVisualEncoder
-from .checkpoint import save_checkpoint
+from .checkpoint import load_best_validation, save_best_validation, save_checkpoint
 from .config import DatasetConfig, LoggingConfig, apply_overrides
 from .data import prepare_datasets
 from .logging import ExperimentLogger
@@ -323,8 +323,10 @@ def _train(config, directory, state):
     columns = [f"{phase}/{key}" for phase in ("train", "val") for key in metrics]
     logger = ExperimentLogger(directory, config, resume=state is not None, extra_columns=columns)
     checkpoint_dir = directory / "checkpoints"
+    best_validation = load_best_validation(checkpoint_dir, "val/loss") if state is not None else None
     metadata = {"config": asdict(config), "split": split, "normalization_stats": stats,
-                "data_contract": contract, "model_config": asdict(model_config)}
+                "data_contract": contract, "model_config": asdict(model_config),
+                "best_validation": best_validation}
     val_loader = DataLoader(val, batch_size=config.batch_size, num_workers=config.num_workers,
                             generator=torch.Generator().manual_seed(config.seed))
     totals = _MetricTotals()
@@ -356,7 +358,14 @@ def _train(config, directory, state):
                     logger.log({"epoch": epoch, "global_step": step, **totals.result("train")})
                     totals = _MetricTotals()
                 if len(val) and (final or (config.validation_interval and step % config.validation_interval == 0)):
-                    logger.log({"epoch": epoch, "global_step": step, **trainer.validate(val_loader)})
+                    validation = trainer.validate(val_loader)
+                    validation["val/loss"] = validation["val/q_loss"] + validation["val/v_loss"]
+                    best_validation = save_best_validation(
+                        checkpoint_dir, best_validation, metric="val/loss", loss=validation["val/loss"],
+                        state_dict=lambda: {**metadata, **trainer.state_dict()})
+                    metadata["best_validation"] = best_validation
+                    logger.log({"epoch": epoch, "global_step": step, **validation,
+                                "val/best_loss": best_validation["loss"], "val/best_step": best_validation["global_step"]})
                 if save:
                     save_checkpoint({**metadata, **trainer.state_dict()}, checkpoint_dir,
                                     step_number=step, keep_last_n=config.checkpoint_keep_last_n)

@@ -24,6 +24,11 @@ class ExperimentLogger:
                     "weight/clip_fraction", "weight/effective_sample_size", "weight/ess_ratio",
                     "weight/largest_trajectory_mass_fraction", "weight/minimum_fraction"]
         columns.extend(extra_columns)
+        if has_header:
+            with csv_path.open(newline="") as stream:
+                columns = next(csv.reader(stream))
+        else:
+            columns.extend(("val/best_loss", "val/best_step"))
         self.csv = csv.DictWriter(self.csv_file, fieldnames=columns, extrasaction="ignore")
         if not has_header:
             self.csv.writeheader()

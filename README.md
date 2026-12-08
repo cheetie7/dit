@@ -243,7 +243,7 @@ Q1/Q2 共享 ResNet 和投影，V 的 ResNet 和投影独立；target Q 的 ResN
 }
 ~~~
 
-checkpoints/ 下保存 latest_checkpoint.pt 和最近指定数量的 step_XXXXXXXX.pt，训练结束时也保存。可使用某个中间 checkpoint 导出 Advantage。首次小规模验收可设置 num_steps=3、batch_size=2、validation_interval=3；无预训练缓存时可设 pretrained=false。
+`checkpoints/` 保存 `latest_checkpoint.pt` 和最近指定数量的 `step_XXXXXXXX.pt`，训练结束时也保存。有验证数据时，`best_checkpoint.pt` 独立保留 `val/q_loss + val/v_loss` 最低的一步，可用于续训或导出 Advantage。首次小规模验收可设置 num_steps=3、batch_size=2、validation_interval=3；无预训练缓存时可设 pretrained=false。
 
 ## 5. 从已有 checkpoint 导出 Advantage
 
@@ -357,12 +357,14 @@ iql_dense_awbc.json 读取 Dense critic 标签，并额外融合原始无折扣�
 ├── advantage_analysis/
 ├── checkpoints/
 │   ├── latest_checkpoint.pt
-│   ├── best_checkpoint.pt           # 最高仿真成功率，仅在完整评估后生成
+│   ├── best_checkpoint.pt           # 最低验证损失，完成验证后生成
 │   └── step_XXXXXXXX.pt
 └── sim_eval/                         # 启用仿真验证时生成
 ~~~
 
 恢复 policy 会沿用原输出目录及 optimizer、scheduler、EMA、随机状态、数据位置。
+
+Policy 的最佳文件按验证损失选择。启用 EMA 且 `validation.use_ema=true` 时使用 `val/ema_loss`，其他情况使用 `val/loss`。损失相同时保留已有最佳文件；在同一目录续训时继续比较同一指标的历史最佳。训练的 `result.json` 和 checkpoint 中的 `best_validation` 记录该步的指标、损失、更新步数及 `raw` 或 `ema` 权重类型。旧版按仿真成功率保存的最佳文件将在首次完成新验证时替换。
 
 ~~~bash
 awbc-train --resume "$actor_run/checkpoints/latest_checkpoint.pt"
@@ -494,7 +496,6 @@ MUJOCO_GL=egl PYOPENGL_PLATFORM=egl "<PYTHON_ENV>/bin/python" -m awbc_training.e
 
 结果在 actor_run/sim_eval/step_XXXXXXXX/，包含 actor.pt、evaluation.json、stdout.log、stderr.log 和 results/。日志记录成功率、成功和完成条数、完整性及耗时。异常或超时后训练继续，该次成功率为 null。训练与评测共用 GPU 时，训练模型及优化器仍占用显存。
 
-每次完整评估后，成功率创下新高就将该步的完整训练状态保存到 `checkpoints/best_checkpoint.pt`。成功率相同时保留较早的 checkpoint，异常或不完整的评估不参与比较。日志记录 `sim/best_success_rate` 和 `sim/best_step`，checkpoint 内的 `best_sim_eval` 同时记录评估使用的 `raw` 或 `ema`。可用该文件续训，或按记录的权重类型做推理。在同一个实验目录续训时会继续比较已有的最佳成绩。
 
 ### 推理轨迹导出为 LeRobot v3
 
