@@ -11,6 +11,7 @@ from torch.utils.data import Dataset
 
 DEFAULT_SHAPING_SCALE = 0.2
 DEFAULT_PROGRESS_REWARD_CLIP = 0.25
+PROGRESS_REWARD_MODES = ("difference", "end_progress")
 
 
 def load_progress(path, source):
@@ -48,12 +49,15 @@ def load_progress(path, source):
 
 class DenseRLChunkDataset(Dataset):
     def __init__(self, base, potentials, *, shaping_scale=DEFAULT_SHAPING_SCALE,
-                 progress_reward_clip=DEFAULT_PROGRESS_REWARD_CLIP):
+                 progress_reward_clip=DEFAULT_PROGRESS_REWARD_CLIP, progress_reward_mode="difference"):
+        if progress_reward_mode not in PROGRESS_REWARD_MODES:
+            raise ValueError(f"progress_reward_mode must be one of {PROGRESS_REWARD_MODES}")
         self.base = base
         self.policy_dataset = base.policy_dataset
         self.potentials = potentials
         self.shaping_scale = shaping_scale
         self.progress_reward_clip = progress_reward_clip
+        self.progress_reward_mode = progress_reward_mode
 
     def __len__(self):
         return len(self.base)
@@ -62,8 +66,10 @@ class DenseRLChunkDataset(Dataset):
         sample = self.base[index]
         progress = self.potentials[sample["episode_index"].item()]
         sparse = sample["reward"]
-        start = sparse.new_tensor(progress[sample["frame_index"].item()])
         end = sparse.new_tensor(progress[sample["next_frame_index"].item()])
-        dense = (end - start).clamp(-self.progress_reward_clip, self.progress_reward_clip)
+        dense = end
+        if self.progress_reward_mode == "difference":
+            start = sparse.new_tensor(progress[sample["frame_index"].item()])
+            dense = (end - start).clamp(-self.progress_reward_clip, self.progress_reward_clip)
         reward = sparse if self.shaping_scale == 0 else sparse + self.shaping_scale * dense
         return {**sample, "reward_sparse": sparse, "reward_dense": dense, "reward": reward}

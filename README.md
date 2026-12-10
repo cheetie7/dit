@@ -116,12 +116,12 @@ Dense critic 的数据奖励和 TD target 为：
 
 ~~~text
 discount = gamma ** L
-progress_reward = clip(progress(t+L) - progress(t), -progress_reward_clip, progress_reward_clip)
+progress_reward = progress_raw(t+L)                         # end_progress
 reward = reward_sparse + shaping_scale * progress_reward
 TD target = reward + bootstrap_mask * discount * V(next_observation)
 ~~~
 
-进度项使用未折扣的端点差，默认 `progress_reward_clip=0.25`、`shaping_scale=0.2`，所以它对训练奖励的贡献最多为 `±0.05`。TD bootstrap 按实际有效长度 L 折扣，`bootstrap_mask` 只作用于 TD bootstrap。终止窗口仍使用原始末帧进度。`shaping_scale=0` 时训练奖励等于稀疏奖励。原始 RoboMeter 评分工具和额外依赖见 [标注工具说明](tools/labeling/README.md)。训练使用预先计算好的标签文件。
+`configs/iql_dense_critic.json` 默认使用 `progress_reward_mode="end_progress"`，直接使用执行完 L 个有效动作后的原始进度（需要时线性插值），默认 `shaping_scale=0.2`。进度项无需相减、裁剪或折扣。用 `--set progress_reward_mode=difference` 可切回 `clip(progress_raw(t+L) - progress_raw(t), -clip, clip)`，其中 `clip` 由 `progress_reward_clip` 控制，默认 `0.25`。TD bootstrap 按实际有效长度 L 折扣，`bootstrap_mask` 只作用于 TD bootstrap。终止窗口仍使用原始末帧进度。`shaping_scale=0` 时训练奖励等于稀疏奖励。原始 RoboMeter 评分工具和额外依赖见 [标注工具说明](tools/labeling/README.md)。
 
 ## 4. 独立训练 critic
 
@@ -278,7 +278,7 @@ python -m awbc_training.iql_dense export \
   --checkpoint "$checkpoint" --output "$critic_run/advantages.jsonl" --device cuda
 ~~~
 
-使用旧版折扣进度项训练的 Dense checkpoint，在当前版本执行 `train --resume` 或 `export` 时会报告 `Dataset reward_definition differs from the checkpoint`。如需从旧 checkpoint 导出，使用训练它时的代码版本。要使用新的奖励公式，请重新训练 Dense critic 后再导出。已导出的旧标签仍可用于原实验。
+旧版无折扣进度差（v3）checkpoint 缺少 `progress_reward_mode` 时按 `difference` 读取，可按保存的配置续训或导出。切换到 `end_progress` 需要重新训练 Dense critic 后再导出。使用更早的折扣进度项训练的 Dense checkpoint，请使用训练它时的代码版本导出。已导出的标签仍可用于对应实验。
 
 若 checkpoint 保存了旧数据路径，可覆盖路径，继续读取同一份数据和标签。
 

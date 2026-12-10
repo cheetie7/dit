@@ -37,6 +37,7 @@
     "progress_bar": true
   },
   "progress_path": "/home/ps/xhr/block_insertion_mixed_iql/boundary_progress_iql.jsonl",
+  "progress_reward_mode": "end_progress",
   "shaping_scale": 0.2,
   "progress_reward_clip": 0.25
 }
