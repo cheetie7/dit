@@ -42,7 +42,7 @@ def trajectory(tmp_path, monkeypatch):
     monkeypatch.setattr(ChunkDataset, "read_observation", observe)
     rows = [progress_row(0, f, p) for f, p in [(47, 0.3), (20, 0.6), (0, 0.2), (40, 0.4)]]
 
-    def build(stride, *, success=True, end_type="terminated", scale=1.0):
+    def build(stride, *, success=True, end_type="terminated", scale=0.2, clip=0.25):
         chunks = ChunkDataset(source, [0], stats, action_horizon=10, stride=stride)
         labels = jsonl(tmp_path / "end.jsonl", [
             dict(episode_index=0, success=success, end_type=end_type, end_frame_index=47)
@@ -50,7 +50,7 @@ def trajectory(tmp_path, monkeypatch):
         base = RLChunkDataset(chunks, labels, gamma=0.9)
         path = jsonl(tmp_path / "progress.jsonl", rows)
         potentials, _ = load_progress(path, source)
-        return base, DenseRLChunkDataset(base, potentials, shaping_scale=scale)
+        return base, DenseRLChunkDataset(base, potentials, shaping_scale=scale, progress_reward_clip=clip)
 
     return source, rows, build
 
@@ -98,17 +98,27 @@ def test_sliding_windows_and_short_tail(trajectory, stride):
     assert sample["frame_index"] == 20 and sample["next_frame_index"] == 30
     assert sample["observation"]["state"] == 20 and sample["next_observation"]["state"] == 30
     assert sample["valid_length"] == 10
-    assert sample["reward_dense"].item() == pytest.approx(0.9**10 * 0.5 - 0.6)
+    assert sample["reward_dense"].item() == pytest.approx(0.5 - 0.6)
     assert sample["reward_dense"] < 0
     tail = dense[40 // stride]
     assert tail["next_frame_index"] == 47 and tail["valid_length"] == 7
     assert tail["action_is_pad"].tolist() == [False] * 7 + [True] * 3
     assert tail["discount"].item() == pytest.approx(0.9**7)
     assert tail["reward_sparse"].item() == pytest.approx(0.9**6)
-    expected = 0.9**7 * 0.3 - 0.4
+    expected = 0.3 - 0.4
     assert tail["reward_dense"].item() == pytest.approx(expected)
     assert tail["reward"].item() == pytest.approx(0.9**6 + 0.5 * expected)
     assert dense.policy_dataset is base.policy_dataset
+
+
+def test_progress_reward_clips_both_signs_without_discounting(trajectory):
+    _, _, build = trajectory
+    _, dense = build(1, clip=0.05)
+    for index, expected in ((0, 0.05), (20, -0.05)):
+        sample = dense[index]
+        assert sample["reward_sparse"].item() == 0
+        assert sample["reward_dense"].item() == pytest.approx(expected)
+        assert sample["reward"].item() == pytest.approx(0.2 * expected)
 
 
 @pytest.mark.parametrize(("end_type", "mask"), [("terminated", 0), ("truncated", 1)])
@@ -120,7 +130,7 @@ def test_failure_and_truncation_keep_base_flags(trajectory, end_type, mask):
     assert sample["truncated"] == (end_type == "truncated")
     assert sample["reward_sparse"] == base[20]["reward"] == 0
     assert sample["bootstrap_mask"] == base[20]["bootstrap_mask"] == mask
-    expected = 0.9**7 * 0.3 - 0.4
+    expected = 0.2 * (0.3 - 0.4)
     assert sample["reward"].item() == pytest.approx(expected)
     batch = next(iter(DataLoader(Subset(dense, [20]), batch_size=1)))
     target = td_target(batch, lambda obs: torch.full_like(obs["state"], 2.0))
@@ -140,7 +150,7 @@ def test_zero_shaping_matches_sparse_batch_and_td_target(trajectory):
             assert torch.equal(value, shaped[key])
     value_fn = lambda obs: obs["state"].squeeze(-1)
     assert torch.equal(td_target(sparse, value_fn), td_target(shaped, value_fn))
-    assert shaped["reward_dense"][0].item() == pytest.approx(0.9**7 * 0.3 - 0.4)
+    assert shaped["reward_dense"][0].item() == pytest.approx(0.3 - 0.4)
 
 
 @pytest.mark.parametrize(("mode", "feature_mode"), [
@@ -164,7 +174,7 @@ def test_dense_cli_checkpoint_and_iql_fm_export(root, tmp_path, mode, feature_mo
         "logging": {"use_wandb": False, "progress_bar": False},
     }
     config = tmp_path / "dense.json"
-    config.write_text(json.dumps({**common, "progress_path": str(progress), "shaping_scale": 0.5}))
+    config.write_text(json.dumps({**common, "progress_path": str(progress)}))
     run = tmp_path / "dense"
     dense_main(["train", "--config", str(config), "--run-dir", str(run)])
     checkpoint = run / "checkpoints/latest_checkpoint.pt"
@@ -172,18 +182,19 @@ def test_dense_cli_checkpoint_and_iql_fm_export(root, tmp_path, mode, feature_mo
     assert state["model_config"]["vision_feature_mode"] == feature_mode
     contract = state["data_contract"]
     assert contract["reward_mode"] == "dense"
-    assert contract["reward_definition"] == "discounted_sparse_terminal_success_plus_window_discount_potential_difference_v2"
+    assert contract["reward_definition"] == "discounted_sparse_terminal_success_plus_clipped_progress_difference_v3"
+    assert contract["progress_reward_clip"] == 0.25
     assert contract["progress_interpolation"] == "linear_between_raw_labeled_frames"
     assert contract["progress_labels_sha256"] == hashlib.sha256(progress.read_bytes()).hexdigest()
     assert (contract["shaping_scale"], contract["gamma"], contract["action_horizon"], contract["train_stride"]) == (
-        0.5, 0.99, 4, 2
+        0.2, 0.99, 4, 2
     )
     for phase in ("train", "val"):
         log = (run / "metrics.jsonl").read_text()
         assert all(f'"{phase}/{metric}_mean"' in log for metric in ("reward", "reward_sparse", "reward_dense"))
     legacy_checkpoint = tmp_path / "legacy_dense.pt"
     legacy_contract = {**contract, "reward_definition":
-                       "discounted_sparse_terminal_success_plus_single_gamma_potential_difference_v1"}
+                       "discounted_sparse_terminal_success_plus_window_discount_potential_difference_v2"}
     torch.save({"config": state["config"], "model_config": state["model_config"],
                 "data_contract": legacy_contract}, legacy_checkpoint)
     mismatch = "Dataset reward_definition differs from the checkpoint"
@@ -195,6 +206,8 @@ def test_dense_cli_checkpoint_and_iql_fm_export(root, tmp_path, mode, feature_mo
     assert not legacy_output.exists()
     with pytest.raises(ValueError, match="shaping_scale"):
         dense_main(["train", "--resume", str(checkpoint), "--set", "shaping_scale=1.0"])
+    with pytest.raises(ValueError, match="progress_reward_clip"):
+        dense_main(["train", "--resume", str(checkpoint), "--set", "progress_reward_clip=0.1"])
     jsonl(progress, [{**raw_rows[0], "progress_raw": 0.1}, *raw_rows[1:]])
     with pytest.raises(ValueError, match="progress_labels_sha256"):
         dense_main(["train", "--resume", str(checkpoint)])
@@ -211,6 +224,7 @@ def test_dense_cli_checkpoint_and_iql_fm_export(root, tmp_path, mode, feature_mo
     metadata = json.loads(metadata_path.read_text())
     assert metadata["data_contract"]["reward_mode"] == "dense"
     assert metadata["data_contract"]["reward_definition"] == contract["reward_definition"]
+    assert metadata["data_contract"]["progress_reward_clip"] == 0.25
     assert metadata["vision_feature_mode"] == feature_mode
     train, _, _, split = prepare_datasets(
         DatasetConfig(**data_settings), ImagePreprocessConfig(**image_preprocess), action_horizon=4

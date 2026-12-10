@@ -1,4 +1,4 @@
-"""IQL heads with shared frozen or separate trainable visual encoders."""
+"""IQL heads with configurable shared or separate visual encoders."""
 
 from copy import deepcopy
 from dataclasses import dataclass
@@ -22,12 +22,29 @@ class IQLCriticConfig:
     vision_feature_mode: str = "avg_pool_2x2"
 
     def __post_init__(self):
-        if self.vision_encoder_mode not in ("shared_frozen", "separate_trainable"):
+        if self.vision_encoder_mode not in ("shared_frozen", "separate_trainable", "shared_trainable"):
             raise ValueError(f"Unknown vision_encoder_mode: {self.vision_encoder_mode!r}")
-        if self.vision_feature_mode not in ("avg_pool_2x2", "spatial_softmax"):
+        if self.vision_feature_mode not in ("avg_pool_2x2", "spatial_softmax", "avg_pool_1x1"):
             raise ValueError(f"Unknown vision_feature_mode: {self.vision_feature_mode!r}")
         if self.vision_feature_mode == "spatial_softmax" and self.vision_encoder_mode != "separate_trainable":
             raise ValueError("spatial_softmax requires vision_encoder_mode=separate_trainable")
+        if (self.vision_feature_mode == "avg_pool_1x1") != (self.vision_encoder_mode == "shared_trainable"):
+            raise ValueError("avg_pool_1x1 and shared_trainable must be used together")
+
+
+class MultiCameraVisualEncoder(nn.Module):
+    """Encode each RGB camera with its own ResNet and concatenate pooled features."""
+
+    def __init__(self, num_cameras, pretrained):
+        super().__init__()
+        self.backbones = nn.ModuleList(
+            ResNet18Backbone(pretrained=pretrained, mode="all") for _ in range(num_cameras)
+        )
+
+    def forward(self, images):
+        features = [F.adaptive_avg_pool2d(backbone(image), 1).flatten(1)
+                    for backbone, image in zip(self.backbones, images.unbind(dim=1), strict=True)]
+        return torch.cat(features, dim=1)
 
 
 class SpatialSoftmax(nn.Module):
@@ -68,10 +85,14 @@ class SpatialVisualEncoder(nn.Module):
         return self.projection(self.spatial_softmax(maps))
 
 
-def _head(input_dim, hidden_dims):
+def _head(input_dim, hidden_dims, *, normalized=False):
     layers = []
     for width in hidden_dims:
-        layers.extend((nn.Linear(input_dim, width), nn.ReLU()))
+        layers.append(nn.Linear(input_dim, width))
+        if normalized:
+            layers.extend((nn.LayerNorm(width), nn.GELU()))
+        else:
+            layers.append(nn.ReLU())
         input_dim = width
     return nn.Sequential(*layers, nn.Linear(input_dim, 1), nn.Flatten(0, 1))
 
@@ -80,9 +101,13 @@ class IQLCritic(nn.Module):
     def __init__(self, config: IQLCriticConfig):
         super().__init__()
         self.config = config
+        shared_trainable = config.vision_encoder_mode == "shared_trainable"
         if config.vision_encoder_mode == "shared_frozen":
             # Keep the original state_dict keys for old checkpoints.
             self.backbone = ResNet18Backbone(pretrained=config.pretrained, mode="frozen").eval()
+        elif shared_trainable:
+            self.backbone = MultiCameraVisualEncoder(config.num_cameras, config.pretrained)
+            self.target_backbone = deepcopy(self.backbone).requires_grad_(False).eval()
         else:
             def encoder():
                 if config.vision_feature_mode == "spatial_softmax":
@@ -92,11 +117,12 @@ class IQLCritic(nn.Module):
             self.q_backbone = encoder()
             self.v_backbone = encoder()
             self.target_backbone = deepcopy(self.q_backbone).requires_grad_(False).eval()
-        visual_dim = 50 if config.vision_feature_mode == "spatial_softmax" else config.num_cameras * 512 * 4
+        visual_dim = {"spatial_softmax": 50, "avg_pool_2x2": config.num_cameras * 512 * 4,
+                      "avg_pool_1x1": config.num_cameras * 512}[config.vision_feature_mode]
         obs_dim = visual_dim + config.state_dim
         q_dim = obs_dim + config.action_horizon * (config.action_dim + 1)
-        self.v = _head(obs_dim, config.hidden_dims)
-        self.q = nn.ModuleList(_head(q_dim, config.hidden_dims) for _ in range(2))
+        self.v = _head(obs_dim, config.hidden_dims, normalized=shared_trainable)
+        self.q = nn.ModuleList(_head(q_dim, config.hidden_dims, normalized=shared_trainable) for _ in range(2))
         self.target_q = deepcopy(self.q).requires_grad_(False).eval()
 
     def train(self, mode=True):
@@ -110,19 +136,19 @@ class IQLCritic(nn.Module):
 
     def encode(self, observation, *, branch="q", target=False):
         frozen = self.config.vision_encoder_mode == "shared_frozen"
-        if frozen:
-            backbone = self.backbone
-        elif target:
+        if target and not frozen:
             backbone = self.target_backbone
-        else:
+        elif self.config.vision_encoder_mode == "separate_trainable":
             backbone = self.v_backbone if branch == "v" else self.q_backbone
+        else:
+            backbone = self.backbone
         images = observation["images"]
         with torch.set_grad_enabled(torch.is_grad_enabled() and not frozen and not target):
-            if self.config.vision_feature_mode == "spatial_softmax":
-                visual = backbone(images)
-            else:
+            if self.config.vision_feature_mode == "avg_pool_2x2":
                 maps = backbone(images.flatten(0, 1))
                 visual = F.adaptive_avg_pool2d(maps, (2, 2)).reshape(images.shape[0], -1)
+            else:
+                visual = backbone(images)
         return torch.cat((visual, observation["state"]), dim=1)
 
     def action_values(self, features, action, padding, *, target=False):
@@ -144,12 +170,12 @@ class IQLCritic(nn.Module):
     def update_target(self, rate):
         for target, online in zip(self.target_q.parameters(), self.q.parameters()):
             target.lerp_(online, rate)
-        if self.config.vision_encoder_mode == "separate_trainable":
-            # The spatial encoder includes both ResNet and the 50D projection.
-            for target, online in zip(self.target_backbone.parameters(), self.q_backbone.parameters()):
+        if self.config.vision_encoder_mode != "shared_frozen":
+            backbone = self.q_backbone if self.config.vision_encoder_mode == "separate_trainable" else self.backbone
+            for target, online in zip(self.target_backbone.parameters(), backbone.parameters()):
                 target.lerp_(online, rate)
             # FrozenBatchNorm statistics stay fixed.
-            for target, online in zip(self.target_backbone.buffers(), self.q_backbone.buffers()):
+            for target, online in zip(self.target_backbone.buffers(), backbone.buffers()):
                 target.copy_(online)
 
     @torch.no_grad()

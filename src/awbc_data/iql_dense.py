@@ -9,6 +9,10 @@ import numpy as np
 from torch.utils.data import Dataset
 
 
+DEFAULT_SHAPING_SCALE = 0.2
+DEFAULT_PROGRESS_REWARD_CLIP = 0.25
+
+
 def load_progress(path, source):
     """Return per-episode frame potentials and the fingerprint of the input JSONL."""
     content = Path(path).read_bytes()
@@ -43,11 +47,13 @@ def load_progress(path, source):
 
 
 class DenseRLChunkDataset(Dataset):
-    def __init__(self, base, potentials, *, shaping_scale=1.0):
+    def __init__(self, base, potentials, *, shaping_scale=DEFAULT_SHAPING_SCALE,
+                 progress_reward_clip=DEFAULT_PROGRESS_REWARD_CLIP):
         self.base = base
         self.policy_dataset = base.policy_dataset
         self.potentials = potentials
         self.shaping_scale = shaping_scale
+        self.progress_reward_clip = progress_reward_clip
 
     def __len__(self):
         return len(self.base)
@@ -58,6 +64,6 @@ class DenseRLChunkDataset(Dataset):
         sparse = sample["reward"]
         start = sparse.new_tensor(progress[sample["frame_index"].item()])
         end = sparse.new_tensor(progress[sample["next_frame_index"].item()])
-        dense = sample["discount"] * end - start
+        dense = (end - start).clamp(-self.progress_reward_clip, self.progress_reward_clip)
         reward = sparse if self.shaping_scale == 0 else sparse + self.shaping_scale * dense
         return {**sample, "reward_sparse": sparse, "reward_dense": dense, "reward": reward}

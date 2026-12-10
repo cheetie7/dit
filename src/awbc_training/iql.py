@@ -225,16 +225,25 @@ class IQLTrainer:
         self.config = config
         self.model = model.to(device=device, dtype=torch.float32)
         self.device = device
-        self.v_optimizer = _critic_optimizer(self.model.v, getattr(self.model, "v_backbone", None),
-                                             config.v_learning_rate, config.backbone_learning_rate)
-        self.q_optimizer = _critic_optimizer(self.model.q, getattr(self.model, "q_backbone", None),
-                                             config.q_learning_rate, config.backbone_learning_rate)
+        self.optimizer = None
+        if self.model.config.vision_encoder_mode == "shared_trainable":
+            self.optimizer = torch.optim.Adam([
+                {"params": self.model.backbone.parameters(), "lr": config.backbone_learning_rate},
+                {"params": self.model.q.parameters(), "lr": config.q_learning_rate},
+                {"params": self.model.v.parameters(), "lr": config.v_learning_rate},
+            ])
+        else:
+            self.v_optimizer = _critic_optimizer(self.model.v, getattr(self.model, "v_backbone", None),
+                                                 config.v_learning_rate, config.backbone_learning_rate)
+            self.q_optimizer = _critic_optimizer(self.model.q, getattr(self.model, "q_backbone", None),
+                                                 config.q_learning_rate, config.backbone_learning_rate)
         self.global_step = self.epoch = self.batch_in_epoch = 0
 
     def state_dict(self):
+        optimizer_state = ({"optimizer": self.optimizer.state_dict()} if self.optimizer is not None else
+                           {"v_optimizer": self.v_optimizer.state_dict(), "q_optimizer": self.q_optimizer.state_dict()})
         return {
-            "critic": self.model.state_dict(), "v_optimizer": self.v_optimizer.state_dict(),
-            "q_optimizer": self.q_optimizer.state_dict(), "global_step": self.global_step,
+            "critic": self.model.state_dict(), **optimizer_state, "global_step": self.global_step,
             "epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch, "rng_state": rng_state(),
         }
 
@@ -249,23 +258,29 @@ class IQLTrainer:
         if not legacy_optimizer and state["config"]["backbone_learning_rate"] != self.config.backbone_learning_rate:
             raise ValueError("Resume must keep the checkpoint's backbone_learning_rate")
         self.model.load_state_dict(state["critic"])
-        _load_critic_optimizer(self.v_optimizer, state["v_optimizer"], legacy=legacy_optimizer)
-        _load_critic_optimizer(self.q_optimizer, state["q_optimizer"], legacy=legacy_optimizer)
+        if self.optimizer is not None:
+            self.optimizer.load_state_dict(state["optimizer"])
+        else:
+            _load_critic_optimizer(self.v_optimizer, state["v_optimizer"], legacy=legacy_optimizer)
+            _load_critic_optimizer(self.q_optimizer, state["q_optimizer"], legacy=legacy_optimizer)
         self.global_step = state["global_step"]
         self.epoch = state["epoch"]
         self.batch_in_epoch = state["batch_in_epoch"]
         restore_rng(state["rng_state"])
 
-    def value_loss(self, observation, action, mask):
+    def value_loss(self, observation, action, mask, *, features=None):
         with torch.no_grad():
-            features = self.model.encode(observation, target=True)
-            q1, q2 = self.model.action_values(features, action, mask, target=True)
-        value = self.model.v(self.model.encode(observation, branch="v"))
+            target_features = self.model.encode(observation, target=True)
+            q1, q2 = self.model.action_values(target_features, action, mask, target=True)
+        if features is None:
+            features = self.model.encode(observation, branch="v")
+        value = self.model.v(features)
         return value, expectile_loss(torch.minimum(q1, q2) - value, self.config.expectile)
 
-    def q_loss(self, batch, observation, action, mask):
+    def q_loss(self, batch, observation, action, mask, *, features=None):
         target = td_target(batch, lambda obs: self.model.v(self.model.encode(obs, branch="v")))
-        features = self.model.encode(observation)
+        if features is None:
+            features = self.model.encode(observation)
         q1, q2 = self.model.action_values(features, action, mask)
         loss = (q1 - target).square().mean() + (q2 - target).square().mean()
         return q1, q2, target, loss
@@ -274,15 +289,23 @@ class IQLTrainer:
         self.model.train()
         inputs = batch["observation"], batch["action"], batch["action_is_pad"]
 
-        self.v_optimizer.zero_grad(set_to_none=True)
-        value, v_loss = self.value_loss(*inputs)
-        v_loss.backward()
-        self.v_optimizer.step()
+        if self.optimizer is not None:
+            self.optimizer.zero_grad(set_to_none=True)
+            features = self.model.encode(batch["observation"])
+            value, v_loss = self.value_loss(*inputs, features=features)
+            q1, q2, target, q_loss = self.q_loss(batch, *inputs, features=features)
+            (q_loss + v_loss).backward()
+            self.optimizer.step()
+        else:
+            self.v_optimizer.zero_grad(set_to_none=True)
+            value, v_loss = self.value_loss(*inputs)
+            v_loss.backward()
+            self.v_optimizer.step()
 
-        self.q_optimizer.zero_grad(set_to_none=True)
-        q1, q2, target, q_loss = self.q_loss(batch, *inputs)
-        q_loss.backward()
-        self.q_optimizer.step()
+            self.q_optimizer.zero_grad(set_to_none=True)
+            q1, q2, target, q_loss = self.q_loss(batch, *inputs)
+            q_loss.backward()
+            self.q_optimizer.step()
 
         self.model.update_target(self.config.target_update_rate)
         self.global_step += 1
@@ -295,8 +318,9 @@ class IQLTrainer:
         for batch in loader:
             batch = move_batch(batch, self.device)
             inputs = batch["observation"], batch["action"], batch["action_is_pad"]
-            value, v_loss = self.value_loss(*inputs)
-            q1, q2, target, q_loss = self.q_loss(batch, *inputs)
+            features = self.model.encode(batch["observation"]) if self.optimizer is not None else None
+            value, v_loss = self.value_loss(*inputs, features=features)
+            q1, q2, target, q_loss = self.q_loss(batch, *inputs, features=features)
             totals.add(_metrics(batch, value, q1, q2, target, v_loss, q_loss), len(value))
         return totals.result("val")
 

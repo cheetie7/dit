@@ -116,12 +116,12 @@ Dense critic 的数据奖励和 TD target 为：
 
 ~~~text
 discount = gamma ** L
-progress_reward = discount * progress(t+L) - progress(t)
+progress_reward = clip(progress(t+L) - progress(t), -progress_reward_clip, progress_reward_clip)
 reward = reward_sparse + shaping_scale * progress_reward
 TD target = reward + bootstrap_mask * discount * V(next_observation)
 ~~~
 
-进度项和 bootstrap 共用按实际有效长度 L 计算的折扣。`bootstrap_mask` 只作用于 TD bootstrap，真正终止的窗口仍使用原始末帧进度。`shaping_scale=0` 时训练奖励等于稀疏奖励。原始 RoboMeter 评分工具和额外依赖见 [标注工具说明](tools/labeling/README.md)。训练使用预先计算好的标签文件。
+进度项使用未折扣的端点差，默认 `progress_reward_clip=0.25`、`shaping_scale=0.2`，所以它对训练奖励的贡献最多为 `±0.05`。TD bootstrap 按实际有效长度 L 折扣，`bootstrap_mask` 只作用于 TD bootstrap。终止窗口仍使用原始末帧进度。`shaping_scale=0` 时训练奖励等于稀疏奖励。原始 RoboMeter 评分工具和额外依赖见 [标注工具说明](tools/labeling/README.md)。训练使用预先计算好的标签文件。
 
 ## 4. 独立训练 critic
 
@@ -162,11 +162,19 @@ python -m awbc_training.iql_dense train \
   --run-dir "$critic_run"
 ~~~
 
-### 可选：分别训练 Q 和 V 的视觉编码器
+### 默认视觉架构
+
+Sparse 和 Dense critic 默认使用 `vision_encoder_mode="shared_trainable"` 和 `vision_feature_mode="avg_pool_1x1"`。每个相机各用一个独立的 RGB ResNet-18，输出全局平均池化为 512 维，再按相机顺序拼接。三个相机得到 1536 维视觉特征，加上 8 维 state 后供 Q1、Q2、V 共享。Q head 还接收动作块与 padding mask。
+
+三个 Head 各有四层 512 维隐藏层，每层使用 `Linear → LayerNorm → GELU`。对同一个当前观测只做一次在线视觉编码，用单个 Adam 对 `q_loss + v_loss` 反传一次。ResNet 参数组使用 `backbone_learning_rate=1e-5`，Q/V Head 分别使用 `q_learning_rate` / `v_learning_rate`。TD target 和 expectile target 均停止梯度。冻结的 target encoder 和 target Q Head 通过 Polyak 更新，导出的 Advantage 仍为 `min(target_Q1,target_Q2)−V`。
+
+切换到共享可训练架构应启动新实验。使用已保存的配置可继续训练或导出同架构 checkpoint，已有旧架构 checkpoint 也可按其保存的配置使用。旧版 Dense 奖励 checkpoint 适用上面的奖励版本限制。
+
+### 可选：复现分别训练 Q 和 V 的视觉编码器
 
 Sparse 和 Dense critic 的顶层 `backbone_learning_rate` 默认为 `1e-5`，用于可训练的 Q/V ResNet-18，可通过 `--set backbone_learning_rate=...` 配置。Q/V head 和 Spatial Softmax 的 50 维投影分别使用 `q_learning_rate` / `v_learning_rate`。共享冻结模式下没有 backbone optimizer 参数组。恢复旧 checkpoint 时会保留已有 Adam 状态，并对可训练 ResNet 应用当前配置的 backbone 学习率。
 
-两份 critic 配置默认 `vision_encoder_mode="shared_frozen"`，保持共享冻结 ResNet-18，兼容缺少此字段的旧 checkpoint。第一步解冻实验设置 `vision_encoder_mode="separate_trainable"`：Q1/Q2 共享一个可训练 ResNet-18，V 使用另一个独立可训练 ResNet-18，保留 FrozenBatchNorm；每个相机的特征仍池化至 2×2，再按相机顺序展平并拼接 state。两个编码器均使用 `pretrained` 指定的现有初始化方式。
+旧 checkpoint 缺少 `vision_encoder_mode` 时按 `shared_frozen` 处理。`separate_trainable` 模式下 Q1/Q2 共享一个可训练 ResNet-18，V 使用另一个独立可训练 ResNet-18。使用 `avg_pool_2x2` 时，每个相机的特征池化至 2×2，再按相机顺序展平并拼接 state。两个编码器均使用 `pretrained` 指定的初始化方式。
 
 设置数据目录后，分别启动 sparse 或 dense 实验：
 
@@ -178,6 +186,8 @@ python -m awbc_training.iql train \
   --set dataset.root="$DATASET_ROOT" \
   --set labels_path="$DATASET_ROOT/episode_end_labels.jsonl" \
   --set vision_encoder_mode=separate_trainable \
+  --set vision_feature_mode=avg_pool_2x2 \
+  --set 'hidden_dims=[256,256]' \
   --run-dir outputs/iql_separate_trainable
 
 python -m awbc_training.iql_dense train \
@@ -186,12 +196,14 @@ python -m awbc_training.iql_dense train \
   --set labels_path="$DATASET_ROOT/episode_end_labels.jsonl" \
   --set progress_path="$DATASET_ROOT/boundary_progress_iql.jsonl" \
   --set vision_encoder_mode=separate_trainable \
+  --set vision_feature_mode=avg_pool_2x2 \
+  --set 'hidden_dims=[256,256]' \
   --run-dir outputs/iql_dense_separate_trainable
 ~~~
 
 V loss 仅更新 V 编码器和 V head；Q loss 仅更新共享 Q 编码器和两个 Q head。target Q 编码器与 heads 从在线 Q 复制初始化，参数统一按 `target ← (1−ρ) target + ρ online` 更新，目标计算无梯度。奖励、TD target 和 MLP 不变。模式保存在 checkpoint 配置及 Advantage metadata 中；恢复时必须保持模式一致。导出命令与下节相同，计算 `min(target_Q1,target_Q2)−V` 时分别使用 target Q 编码器和 V 编码器。
 
-按当前配置的 3 相机、8 维 state、8 维 action、horizon=10、隐藏层 [256,256]，参数量如下；状态、相机数或 horizon 改变时，head 参数量随之变化。
+按旧实验的 3 相机、8 维 state、8 维 action、horizon=10、隐藏层 [256,256]，参数量如下；状态、相机数或 horizon 改变时，head 参数量随之变化。
 
 | 分支 | separate_trainable 可训练参数 | shared_frozen 可训练参数 |
 | --- | ---: | ---: |
@@ -201,9 +213,9 @@ V loss 仅更新 V 编码器和 V head；Q loss 仅更新共享 Q 编码器和�
 
 每个 ResNet-18 编码器含 11,166,912 个参数；新模式在线可训练参数合计 27,303,555，target Q 保存 14,495,426 个冻结参数。FrozenBatchNorm 的固定统计量不计入可训练参数。
 
-### 第二步：Spatial Softmax 视觉特征
+### 可选：复现 Spatial Softmax 视觉特征
 
-顶层 `vision_feature_mode` 默认为 `avg_pool_2x2`，保持第一步的特征处理和旧 checkpoint 兼容。第二步使用 `separate_trainable` 与 `spatial_softmax` 的组合，开启新 run：
+旧 checkpoint 缺少 `vision_feature_mode` 时按 `avg_pool_2x2` 处理。复现 Spatial Softmax 实验时，使用 `separate_trainable` 与 `spatial_softmax` 的组合，开启新 run：
 
 ~~~bash
 export DATASET_ROOT="<DATASET_ROOT>"
@@ -214,6 +226,7 @@ python -m awbc_training.iql train \
   --set labels_path="$DATASET_ROOT/episode_end_labels.jsonl" \
   --set vision_encoder_mode=separate_trainable \
   --set vision_feature_mode=spatial_softmax \
+  --set 'hidden_dims=[256,256]' \
   --run-dir outputs/iql_spatial_softmax
 
 python -m awbc_training.iql_dense train \
@@ -223,6 +236,7 @@ python -m awbc_training.iql_dense train \
   --set progress_path="$DATASET_ROOT/boundary_progress_iql.jsonl" \
   --set vision_encoder_mode=separate_trainable \
   --set vision_feature_mode=spatial_softmax \
+  --set 'hidden_dims=[256,256]' \
   --run-dir outputs/iql_dense_spatial_softmax
 ~~~
 
@@ -264,7 +278,7 @@ python -m awbc_training.iql_dense export \
   --checkpoint "$checkpoint" --output "$critic_run/advantages.jsonl" --device cuda
 ~~~
 
-使用旧版固定 `gamma` 进度项训练的 Dense checkpoint，在当前版本执行 `train --resume` 或 `export` 时会报告 `Dataset reward_definition differs from the checkpoint`。如需从旧 checkpoint 导出，使用训练它时的代码版本。要使用新的奖励公式，请重新训练 Dense critic 后再导出。已导出的旧标签仍可用于原实验。
+使用旧版折扣进度项训练的 Dense checkpoint，在当前版本执行 `train --resume` 或 `export` 时会报告 `Dataset reward_definition differs from the checkpoint`。如需从旧 checkpoint 导出，使用训练它时的代码版本。要使用新的奖励公式，请重新训练 Dense critic 后再导出。已导出的旧标签仍可用于原实验。
 
 若 checkpoint 保存了旧数据路径，可覆盖路径，继续读取同一份数据和标签。
 

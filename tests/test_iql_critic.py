@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+import math
 from unittest.mock import patch
 
 import pytest
@@ -259,6 +260,7 @@ def test_critic_best_checkpoint_uses_both_validation_losses(root, tmp_path, monk
                             + "\n" for e in (0, 1)))
     config = {"dataset": {"root": str(root), "stratify_key": None}, "labels_path": str(ends), "pretrained": False,
               "device": "cpu", "num_steps": 2, "batch_size": 1, "hidden_dims": [8], "action_horizon": 4,
+              "vision_encoder_mode": "shared_trainable", "vision_feature_mode": "avg_pool_1x1",
               "image_preprocess": {"size": [24, 32]}, "validation_interval": 1, "checkpoint_keep_last_n": 0,
               "logging": {"use_wandb": False, "progress_bar": False}}
     if entry_point is dense_main:
@@ -285,9 +287,64 @@ def test_critic_best_checkpoint_uses_both_validation_losses(root, tmp_path, monk
     assert torch.load(best, weights_only=False)["global_step"] == 2
     latest_state = torch.load(latest, weights_only=False)
     assert latest_state["global_step"] == 4 and latest_state["best_validation"] == expected
+    assert [group["lr"] for group in latest_state["optimizer"]["param_groups"]] == [1e-5, 3e-4, 3e-4]
     output = run / "advantages.jsonl"
     entry_point(["export", "--checkpoint", str(best), "--output", str(output)])
-    assert json.loads(output.with_suffix(".metadata.json").read_text())["checkpoint"]["global_step"] == 2
+    metadata = json.loads(output.with_suffix(".metadata.json").read_text())
+    assert metadata["checkpoint"]["global_step"] == 2
+    assert metadata["vision_encoder_mode"] == "shared_trainable"
+
+
+def test_shared_trainable_critic_joint_gradients_and_camera_order():
+    torch.manual_seed(17)
+    config = IQLConfig(labels_path="", pretrained=False, hidden_dims=(512,) * 4, target_update_rate=0.25,
+                       vision_encoder_mode="shared_trainable", vision_feature_mode="avg_pool_1x1")
+    model = IQLCritic(IQLCriticConfig(2, 2, 3, 4, config.hidden_dims, pretrained=False,
+                                     vision_encoder_mode=config.vision_encoder_mode,
+                                     vision_feature_mode=config.vision_feature_mode))
+    trainer = IQLTrainer(config, model, torch.device("cpu"))
+    observation = {"images": torch.randn(2, 2, 3, 32, 32), "state": torch.randn(2, 2)}
+    next_observation = {"images": torch.randn_like(observation["images"], requires_grad=True),
+                        "state": torch.randn_like(observation["state"])}
+    action = torch.randn(2, 4, 3)
+    mask = torch.zeros(2, 4, dtype=torch.bool)
+    batch = dict(observation=observation, next_observation=next_observation, action=action, action_is_pad=mask,
+                 reward=torch.tensor([0.2, 1.]), discount=torch.tensor([0.8, 0.9]),
+                 bootstrap_mask=torch.tensor([1., 0.]), terminated=torch.tensor([False, True]),
+                 truncated=torch.tensor([False, False]))
+    camera_weights = [encoder.body["conv1"].weight for encoder in model.backbone.backbones]
+    assert camera_weights[0].data_ptr() != camera_weights[1].data_ptr()
+    assert all(weight.shape[1] == 3 for weight in camera_weights)
+    for head in (*model.q, model.v):
+        assert [layer.out_features for layer in head if isinstance(layer, torch.nn.Linear)] == [512] * 4 + [1]
+        assert sum(isinstance(layer, torch.nn.LayerNorm) for layer in head) == 4
+        assert sum(isinstance(layer, torch.nn.GELU) for layer in head) == 4
+
+    features = model.encode(observation)
+    with torch.no_grad():
+        pooled = [encoder(observation["images"][:, i]).mean(dim=(-1, -2))
+                  for i, encoder in enumerate(model.backbone.backbones)]
+        torch.testing.assert_close(features, torch.cat((*pooled, observation["state"]), dim=1))
+        assert math.isfinite(trainer.validate([batch])["val/q_loss"])
+    _, v_loss = trainer.value_loss(observation, action, mask, features=features)
+    _, _, target, q_loss = trainer.q_loss(batch, observation, action, mask, features=features)
+    assert not target.requires_grad
+    v_grad = torch.autograd.grad(v_loss, camera_weights, retain_graph=True)
+    q_grad = torch.autograd.grad(q_loss, camera_weights)
+    before = camera_weights[0].detach().clone()
+    target_conv = model.target_backbone.backbones[0].body["conv1"].weight
+    torch.testing.assert_close(target_conv, before)
+    with patch.object(model.backbone, "forward", wraps=model.backbone.forward) as encode:
+        trainer.step(batch)
+        assert encode.call_count == 2  # One current feature pass and one bootstrap pass.
+    for parameter, q, v in zip(camera_weights, q_grad, v_grad, strict=True):
+        assert q.abs().sum() > 0 and v.abs().sum() > 0
+        torch.testing.assert_close(parameter.grad, q + v)
+    assert next_observation["images"].grad is None
+    assert not torch.equal(camera_weights[0], before)
+    torch.testing.assert_close(target_conv, before.lerp(camera_weights[0].detach(), 0.25))
+    assert all(parameter.grad is None and not parameter.requires_grad
+               for component in (model.target_backbone, model.target_q) for parameter in component.parameters())
 
 
 @pytest.mark.parametrize("feature_mode", ["avg_pool_2x2", "spatial_softmax"])
