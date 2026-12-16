@@ -114,7 +114,7 @@ def test_training_forward_mask_adaptation_and_backward(policy, batch):
     torch.testing.assert_close(output["valid_action_count"], torch.tensor([4, 2]))
     assert torch.count_nonzero(output["elementwise_loss"][:, 4:]) == 0
     assert output["per_sample_loss"].shape == (2,) and torch.isfinite(output["loss"])
-    expected = (output["per_sample_loss"]*torch.tensor([1., 2.])).sum()/3
+    expected = output["per_sample_loss"].mean()
     torch.testing.assert_close(output["loss"], expected)
     output["loss"].backward()
     assert policy.dit.velocity_head.weight.grad.abs().sum() > 0

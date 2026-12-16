@@ -314,7 +314,7 @@ awbc-train --config configs/iql_fm.json \
 
 如果 critic 使用其他 horizon、stride 或列选择，上面也需保持一致。验证使用普通 FM loss，标签只需覆盖训练窗口。
 
-IQL-FM 的默认权重配置为 normalization=none、beta=1、min_weight=0.1、max_weight=10。每个窗口使用 exp(A/beta) 并裁剪，按一次 optimizer update 全部样本的总权重归一化，梯度累积共享总分母。
+IQL-FM 的默认权重配置为 normalization=none、beta=1、min_weight=0.1、max_weight=10。每个窗口使用 exp(A/beta) 并裁剪，每个有效动作继承所在窗口的权重。FM、AWBC 和 IQL 均按有效动作归一化。若窗口平均误差为 L、有效长度为 K、权重为 w，则一次更新的损失为 `sum(w*K*L)/sum(w*K)`，梯度累积共享总分母。普通 FM 和验证使用 w=1。
 
 希望启动命令简短时，将参数写入独立 JSON。
 
@@ -564,7 +564,7 @@ src/awbc_data 负责轨迹、窗口和标签，src/awbc_models 负责模型、lo
 IQL Dense AWBC 的最终融合权重可通过 `dense_awbc.min_weight` 和 `dense_awbc.max_weight` 裁剪。
 当前配置使用 0.1 和 10.0：先计算 `w = exp(log_b_Q + lambda * g)`，再取
 `w_clipped = clip(w, min_weight, max_weight)`，最后在本次 optimizer update 的全部样本上
-归一化 `alpha = w_clipped / sum(w_clipped)`。代码在 log 空间完成裁剪，避免指数溢出。
+按有效长度 K 计算窗口损失系数 `alpha = w_clipped*K / sum(w_clipped*K)`。代码在 log 空间完成裁剪，避免指数溢出。
 上下限约束的是归一化前的融合权重，softmax 后的系数不受这两个数值范围约束。
 `critic_weight_cap` 仍只限制 critic 分支。两项设为 `null` 可保持原有不裁剪行为；
 旧 checkpoint 缺少这两项时按 `null` 解释，恢复训练必须保持原来的裁剪设置。

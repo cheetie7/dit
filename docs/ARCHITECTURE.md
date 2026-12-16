@@ -18,9 +18,9 @@ noise + normalized action + continuous timestep
 
 Flow Matching 路径为 `x_t=(1-t)*noise+t*action`，t=0 是噪声，t=1 是动作，目标速度 `action-noise`。MSE 在 float32 聚合，按每个样本有效动作元素数归一化。全 padding 样本明确报错。
 
-FM：`loss = per_sample_loss.mean()`。
+设 K 为窗口的有效动作数。普通 FM 和验证使用 `loss = sum(K*per_sample_loss)/sum(K)`。
 
-AWR-FM：训练集 Advantage 归一化后，`log_w=A'/beta`，可在 log space 裁剪，然后 `w=exp(log_w)`，默认 detach。`loss=sum(w*per_sample_loss)/sum(w)`。保留 per_sample_loss、unweighted_loss、weighted_loss；权重只对应样本，不展开到 H×A。验证始终普通 FM。
+AWR-FM：训练集 Advantage 归一化后，`log_w=A'/beta`，可在 log space 裁剪，然后 `w=exp(log_w)`，默认 detach。`loss=sum(w*K*per_sample_loss)/sum(w*K)`。保留 per_sample_loss、unweighted_loss、weighted_loss；窗口内每个有效动作使用相同权重，梯度累积按整个更新的有效动作权重和归一化。
 
 Euler 从高斯噪声 t=0 向动作 t=1 积分；一次观测只编码一次。动作先在归一化空间生成，最后按训练统计反归一化。预测 horizon=10，执行步数 n_action_steps=8 独立配置。
 

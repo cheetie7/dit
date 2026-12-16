@@ -76,7 +76,7 @@ def main():
         "unweighted": tensor_report(output), "weighted": tensor_report(weighted),
         "per_sample_loss": output["per_sample_loss"].tolist(),
         "sample_weight": weights.tolist(), "unweighted_loss": output["loss"].item(),
-        "weighted_loss": weighted["loss"].item(), "weight_reduction": "sum(weight * per_sample_loss) / sum(weight)",
+        "weighted_loss": weighted["loss"].item(), "weight_reduction": "sum(weight * valid_action_count * per_sample_loss) / sum(weight * valid_action_count)",
         "gradient_check": {"velocity_head_norm": dit.velocity_head.weight.grad.norm().item(),
                            "observation_memory_connected": True, "observation_pos_connected": True,
                            "observation_memory_norm": observations["observation_memory"].grad.norm().item(),

@@ -102,7 +102,7 @@ def test_padding_uses_valid_element_denominator():
         noise=torch.zeros_like(action), timestep=torch.tensor([0.2, 0.8]))
     torch.testing.assert_close(output["per_sample_loss"], torch.tensor([2.5, 1.5]))
     torch.testing.assert_close(output["valid_action_count"], torch.tensor([1, 2]))
-    assert output["loss"] == 2.
+    torch.testing.assert_close(output["loss"], torch.tensor(11 / 6))
     assert torch.count_nonzero(output["elementwise_loss"][mask]) == 0
 
 

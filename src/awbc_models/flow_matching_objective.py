@@ -20,7 +20,7 @@ def linear_flow_path(action, noise=None, timestep=None):
 
 
 class FlowMatchingObjective(nn.Module):
-    """Stateless sampling and masked MSE; weights are normalized by their sum."""
+    """Stateless sampling and masked MSE; each valid action inherits its window weight."""
 
     def prepare_training_pair(self, action, noise=None, timestep=None):
         return linear_flow_path(action, noise, timestep)
@@ -46,7 +46,6 @@ class FlowMatchingObjective(nn.Module):
         per_sample_loss = elementwise_loss.sum(dim=(1, 2)) / denominator
         if sample_weight is None:
             sample_weight = torch.ones_like(per_sample_loss)
-            loss = per_sample_loss.mean()
         else:
             if sample_weight.shape != per_sample_loss.shape:
                 raise ValueError("sample_weight must have shape [B]")
@@ -56,10 +55,11 @@ class FlowMatchingObjective(nn.Module):
             weight_sum = sample_weight.sum()
             if weight_sum <= 0:
                 raise ValueError("sample_weight must have a positive sum; all-zero weights are invalid")
-            if (sample_weight == sample_weight[0]).all():
-                loss = per_sample_loss.mean()  # Exact equality for constant positive weights.
-            else:
-                loss = (sample_weight * per_sample_loss).sum() / weight_sum
+        action_mass = sample_weight * valid_action_count
+        if (action_mass == action_mass[0]).all():
+            loss = per_sample_loss.mean()
+        else:
+            loss = (action_mass * per_sample_loss).sum() / action_mass.sum()
         weighted_per_sample_loss = sample_weight * per_sample_loss
         return {"elementwise_loss": elementwise_loss, "per_sample_loss": per_sample_loss, "sample_weight": sample_weight,
                 "weighted_per_sample_loss": weighted_per_sample_loss,

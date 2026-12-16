@@ -49,7 +49,9 @@ class ToyPolicy(nn.Module):
             random_input = torch.rand_like(prediction) if noise is None else noise[:, 0, :1]
             prediction = prediction + random_input*0.05
         per_sample = (prediction-batch["target"]).float().square().mean(1)
-        return {"loss": per_sample.mean(), "per_sample_loss": per_sample}
+        return {"loss": per_sample.mean(), "per_sample_loss": per_sample,
+                "valid_action_count": torch.ones_like(per_sample, dtype=torch.long),
+                "sample_weight": torch.ones_like(per_sample)}
 
 
 def trainer(tmp_path, name, *, batch_size=2, accumulation=2, max_updates=2, epochs=2,

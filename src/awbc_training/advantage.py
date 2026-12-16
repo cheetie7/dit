@@ -23,12 +23,6 @@ def base_dataset(dataset):
     return dataset
 
 
-def advantage_values(dataset):
-    if isinstance(dataset, Subset):
-        return advantage_values(dataset.dataset)[dataset.indices]
-    return dataset.advantages
-
-
 def load_advantage_metadata(source, config):
     """Read an explicit sidecar or the existing, already-scored RoboMeter export."""
     path = Path(config.metadata_path) if config.metadata_path else source.root / "labeling/advantage_metadata.json"
@@ -293,6 +287,8 @@ def training_forward(policy, batch, weighting=None, **pair):
         weights = weighting(batch["advantage"])
         output = policy(batch, sample_weight=weights, **pair)
         output["advantage"] = batch["advantage"]
-    output["unweighted_loss"] = output["per_sample_loss"].mean()
+    lengths = output.get("valid_action_count")
+    output["unweighted_loss"] = (output["loss"] if weighting is None else
+                                 (output["per_sample_loss"] * lengths).sum() / lengths.sum())
     output["weighted_loss"] = output["loss"]
     return output

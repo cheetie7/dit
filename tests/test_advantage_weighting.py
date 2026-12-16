@@ -227,7 +227,7 @@ def test_existing_fm_loss_manual_weighting_equal_weights_and_padding():
     mask = torch.zeros(3, 10, dtype=torch.bool); mask[1, 3:] = True
     prediction[1, 3:] = 1e20
     weighted = objective.compute_loss(prediction, target, mask, torch.tensor([1., 2., 3.]))
-    torch.testing.assert_close(weighted["loss"], torch.tensor(14/6))
+    torch.testing.assert_close(weighted["loss"], torch.tensor((10 + 2*3*2 + 3*10*3) / (10 + 2*3 + 3*10)))
     plain = objective.compute_loss(prediction, target, mask)
     equal = objective.compute_loss(prediction, target, mask, torch.ones(3))
     torch.testing.assert_close(plain["loss"], equal["loss"], rtol=0, atol=0)
@@ -254,7 +254,7 @@ def test_complete_synthetic_awr_gradient_path_and_detached_weights():
     batch = next(iter(DataLoader(AdvantageDataset(SyntheticWindows(), provider()), batch_size=2)))
     batch["advantage"] = batch["advantage"].requires_grad_()
     output = training_forward(policy, batch, AdvantageWeighting(AdvantageNormalizer("none")))
-    assert output["unweighted_loss"] == output["per_sample_loss"].mean()
+    torch.testing.assert_close(output["unweighted_loss"], output["elementwise_loss"].sum() / (13 * 3))
     output["loss"].backward()
     assert batch["advantage"].grad is None and not output["sample_weight"].requires_grad
     assert policy.dit.velocity_head.weight.grad.abs().sum() > 0

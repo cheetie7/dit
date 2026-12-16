@@ -26,26 +26,30 @@ CONFIGS = Path(__file__).resolve().parents[1] / "configs"
 
 
 class LabeledToyDataset(ToyDataset):
-    def __init__(self, advantages):
+    def __init__(self, advantages, lengths=None):
+        self.lengths = lengths or [1] * len(advantages)
         super().__init__(len(advantages))
         self.advantages = torch.tensor(advantages, dtype=torch.float32)
 
     def __getitem__(self, index):
         return {**super().__getitem__(index), "advantage": self.advantages[index],
-                "trajectory_id": torch.tensor(0)}
+                "trajectory_id": torch.tensor(0), "length": torch.tensor(self.lengths[index])}
 
 
 class ToyFlowPolicy(ToyPolicy):
     def forward(self, batch, sample_weight=None, **pair):
         prediction = self.dit(batch["action"][:, 0]).unsqueeze(1)
+        horizon = int(batch["length"].max())
+        mask = torch.arange(horizon)[None, :] >= batch["length"][:, None]
         return FlowMatchingObjective().compute_loss(
-            prediction, batch["target"].unsqueeze(1), sample_weight=sample_weight
+            prediction.expand(-1, horizon, -1), batch["target"].unsqueeze(1).expand(-1, horizon, -1),
+            action_padding_mask=mask, sample_weight=sample_weight
         )
 
 
-def one_update(tmp_path, name, advantages, batch_size, accumulation, objective="iql_fm"):
+def one_update(tmp_path, name, advantages, batch_size, accumulation, objective="iql_fm", lengths=None):
     torch.manual_seed(10)
-    dataset = LabeledToyDataset(advantages)
+    dataset = LabeledToyDataset(advantages, lengths)
     policy = ToyFlowPolicy()
     config = ExperimentConfig.from_json(CONFIGS / "iql_fm.json")
     config.training = replace(config.training, objective=objective, num_steps=1, batch_size=batch_size,
@@ -59,10 +63,14 @@ def one_update(tmp_path, name, advantages, batch_size, accumulation, objective="
     batch = torch.utils.data.default_collate([dataset[i] for i in range(len(dataset))])
     residual = policy.dit(batch["action"][:, 0]).squeeze(1) - batch["target"].squeeze(1)
     weights = [min(10., max(0.1, math.exp(a))) for a in advantages] if weighting else [1.] * len(advantages)
+    weights = [w * k for w, k in zip(weights, dataset.lengths)]
     manual_loss = sum(w * error.item()**2 for w, error in zip(weights, residual)) / sum(weights)
     manual_gradient = (2. * torch.tensor(weights) * residual.detach()) / sum(weights)
     expected = (manual_gradient @ batch["action"][:, 0], manual_gradient.sum().reshape(1))
 
+    if lengths is not None:
+        expected_val = sum(k * r.item()**2 for k, r in zip(lengths, residual)) / sum(lengths)
+        assert trainer.validate()["val/loss"] == pytest.approx(expected_val)
     gradients = []
     optimizer_step = trainer.optimizer.step
 
@@ -311,3 +319,13 @@ def test_iql_cli_initializes_new_run_from_actor(critic_export, tmp_path, monkeyp
     assert saved_metadata["actor_initialization"] == {
         "path": str(actor.resolve()), "global_step": 9000, "weights": "ema" if weight_args else "raw",
     }
+
+@pytest.mark.parametrize("objective", ["fm", "iql_fm"])
+def test_unequal_valid_lengths_and_partial_microbatch(tmp_path, objective):
+    scores = [-2., 0., 1., 2., -1.]
+    lengths = [40, 1, 2, 40, 7]
+    large, grad = one_update(tmp_path, "large", scores, 5, 1, objective, lengths)
+    micro, accumulated = one_update(tmp_path, "micro", scores, 2, 3, objective, lengths)
+    assert micro["train/loss"] == pytest.approx(large["train/loss"])
+    for actual, expected in zip(accumulated, grad, strict=True):
+        torch.testing.assert_close(actual, expected)

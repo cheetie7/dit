@@ -15,7 +15,7 @@ from .ema import EMA
 from .logging import ExperimentLogger
 from .optim import build_optimizer, build_scheduler, optimizer_summary
 from .runtime import Precision, move_batch, restore_rng, rng_state
-from .advantage import advantage_values, training_forward
+from .advantage import training_forward
 from .advantage_analysis import DENSE_WEIGHT_METRICS, summarize_rows, write_analysis
 from .sim_validation import SIM_METRICS, evaluate_snapshot
 
@@ -59,15 +59,12 @@ class Trainer:
         if weighted and self.weighting is None:
             raise ValueError(f"{objective} requires aligned labels and an AdvantageWeighting module")
         self.dense_weighting = self.weighting if isinstance(self.weighting, DenseAWBCWeighting) else None
-        self.dataset_weights = None
         if self.dense_weighting:
             indices = torch.arange(len(train_dataset))
             while isinstance(train_dataset, Subset):
                 indices = torch.as_tensor(train_dataset.indices, dtype=torch.long)[indices]
                 train_dataset = train_dataset.dataset
             self.dense_indices = indices
-        elif self.weighting:
-            self.dataset_weights = self.weighting(advantage_values(train_dataset).to(device)).detach().cpu()
         self.epoch_awr_rows = []
         self.epoch_weighted_sum = self.epoch_weight_sum = 0.
         if resume_state is not None:
@@ -125,8 +122,9 @@ class Trainer:
             for name, policy in policies.items():
                 with self.precision.autocast():
                     output = policy(batch, **pair)
-                sums[name] += output["per_sample_loss"].float().sum().item()
-            count += batch["action"].shape[0]
+                lengths = output["valid_action_count"]
+                sums[name] += (output["per_sample_loss"].float() * lengths).sum().item()
+            count += lengths.sum().item()
         result = {name: total/count for name, total in sums.items()}
         if not all(math.isfinite(value) for value in result.values()):
             raise FloatingPointError("Validation produced NaN or Inf")
@@ -272,28 +270,18 @@ class Trainer:
                 if not torch.isfinite(loss):
                     raise FloatingPointError(f"Nonfinite training loss at update {self.global_step}")
                 count = batch["action"].shape[0]
-                if self.weighting is None:
-                    scaled_loss = loss*count/window_count
-                    weight_mass = count
-                    weighted_sum = output["per_sample_loss"].detach().sum().item()
-                else:
+                lengths = output["valid_action_count"]
+                per_sample = output["per_sample_loss"]
+                sample_weights = output["sample_weight"]
+                if self.weighting:
                     if self.dense_weighting:
                         offset = (index - window_start) * config.batch_size
                         selection = slice(offset, offset + count)
-                        sample_weights = dense_weights[selection]
+                        sample_weights = dense_weights[selection].to(per_sample)
                         sources = dense_indices[selection]
                         clipped = self.dense_weighting.critic_clipped[sources].tolist()
-                        weight_mass = sample_weights.sum().item()
-                        scaled_loss = (sample_weights.to(output["per_sample_loss"]) * output["per_sample_loss"]).sum()
-                        weighted_sum = scaled_loss.detach().item()
                     else:
-                        window_indices = [item for indices in batches[window_start:window_end] for item in indices]
-                        total_mass = self.dataset_weights[window_indices].sum().item()
-                        sample_weights = output["sample_weight"]
                         clipped = self.weighting.clip_flags(batch["advantage"]).tolist()
-                        weight_mass = sample_weights.sum().item()
-                        scaled_loss = loss*weight_mass/total_mass
-                        weighted_sum = (sample_weights * output["per_sample_loss"].detach()).sum().item()
                     rows = [{"trajectory_id": int(e), "advantage": float(a), "weight": float(w), "loss": float(l), "clipped": bool(c)}
                             for e, a, w, l, c in zip(batch["trajectory_id"].tolist(), batch["advantage"].tolist(),
                                                    sample_weights.tolist(), output["per_sample_loss"].detach().tolist(), clipped)]
@@ -302,19 +290,37 @@ class Trainer:
                             row["above_threshold"] = above
                     self.epoch_awr_rows.extend(rows)
                     window_awr_rows.extend(rows)
+                # Accumulate weighted token sums. The exact denominator is only known
+                # after the final microbatch, so keep AMP gradients near mean-loss scale.
+                mass = sample_weights * lengths
+                weight_mass = mass.sum().item()
+                numerator = (mass * per_sample).sum()
+                weighted_sum = numerator.detach().item()
+                nominal_mass = self.policy.config.dit.action_horizon * (1 if self.dense_weighting else window_count)
+                if window_end == window_start + 1:
+                    scaled_loss = numerator / weight_mass if self.dense_weighting else loss
+                else:
+                    scaled_loss = numerator / nominal_mass
                 self.precision.scaler.scale(scaled_loss).backward()
-                loss_sum = output["per_sample_loss"].detach().sum().item()
+                loss_sum = (per_sample.detach() * lengths).sum().item()
+                action_count = lengths.sum().item()
                 window_loss += loss_sum
                 window_weighted_sum += weighted_sum
                 window_weight_sum += weight_mass
                 self.epoch_weighted_sum += weighted_sum
                 self.epoch_weight_sum += weight_mass
-                window_samples += count
+                window_samples += action_count
                 self.epoch_loss_sum += loss_sum
-                self.epoch_samples += count
+                self.epoch_samples += action_count
                 self.batch_in_epoch = index+1
                 if index+1 == window_end:
                     scaler = self.precision.scaler
+                    if window_end > window_start + 1:
+                        # Normalize before AMP checks and gradient clipping.
+                        correction = nominal_mass / window_weight_sum
+                        for parameter in parameters:
+                            if parameter.grad is not None:
+                                parameter.grad.mul_(correction)
                     scaler.unscale_(self.optimizer)
                     norm = torch.nn.utils.clip_grad_norm_(parameters, config.gradient_clip_norm)
                     if not scaler.is_enabled() and not torch.isfinite(norm):

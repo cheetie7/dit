@@ -87,7 +87,7 @@ def test_scale_schedule():
 def test_one_update_large_batch_matches_accumulated_gradients(tmp_path, threshold, scale):
     scores = [-0.1, 0.2, 0.5, -0.3, 0.25]
     deltas = [0.1, -0.3, 0.02, 0., -0.01]
-    full = LabeledToyDataset(scores)
+    full = LabeledToyDataset(scores, lengths=[40, 1, 3, 20, 2])
     # Mimic the trainer's overfit subset mapping, including reorder and repetition.
     order = [0, 4, 3, 4, 2]
     dataset = Subset(full, order)
@@ -116,7 +116,8 @@ def test_one_update_large_batch_matches_accumulated_gradients(tmp_path, threshol
             log_weights.clamp_min_(math.log(cfg.dense_awbc.min_weight))
         if cfg.dense_awbc.max_weight is not None:
             log_weights.clamp_max_(math.log(cfg.dense_awbc.max_weight))
-        expected = (log_weights.softmax(0).to(residual) * residual.square()).sum()
+        mass = log_weights.softmax(0).to(residual) * batch["length"]
+        expected = (mass * residual.square()).sum() / mass.sum()
         expected_grads = torch.autograd.grad(expected, tuple(policy.parameters()))
         seen = []
         optimizer_step = trainer.optimizer.step
