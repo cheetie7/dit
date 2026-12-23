@@ -1,0 +1,24 @@
+{
+  "state_features_path": "outputs/state_features/state_features.pt",
+  "dataset_root": null,
+  "progress_path": null,
+  "action_horizon": 40,
+  "output_dir": "outputs/state_neighbors",
+  "retrieval": {
+    "visual_similarity": "cosine",
+    "visual_normalization": "map_to_01",
+    "proprio_similarity": "rbf",
+    "proprio_kernel_sigma": 1.0,
+    "visual_weight": 0.5,
+    "proprio_weight": 0.5,
+    "camera_aggregation": "mean",
+    "exclude_same_episode": true,
+    "top_k_per_episode": 1,
+    "top_k": 50,
+    "similarity_threshold": null,
+    "query_batch_size": 512,
+    "device": "cuda",
+    "dtype": "float32",
+    "cache_all_neighbors": true
+  }
+}

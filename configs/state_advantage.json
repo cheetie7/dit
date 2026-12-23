@@ -1,0 +1,8 @@
+{
+  "state_baselines_path": "outputs/state_baselines/state_baselines.pt",
+  "state_neighbors_path": null,
+  "dataset_root": null,
+  "progress_path": null,
+  "sigma_min": 0.005,
+  "output_dir": "outputs/state_advantages"
+}

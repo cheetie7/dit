@@ -1,0 +1,28 @@
+{
+  "dataset": {
+    "root": "../artifacts/block_insertion_rgb_640x480_300_iql",
+    "state_indices": [0, 1, 2, 3, 4, 5, 6],
+    "val_fraction": 0.1,
+    "split_seed": 42,
+    "stratify_key": "tasks"
+  },
+  "progress_path": null,
+  "device": "cuda",
+  "action_horizon": 20,
+  "vision": {
+    "model_name": "facebook/dinov3-vits16-pretrain-lvd1689m",
+    "image_size": 224
+  },
+  "extraction": {
+    "batch_size": 64
+  },
+  "retrieval": {
+    "query_batch_size": 512,
+    "top_k": 50,
+    "proprio_kernel_sigma": 1.0,
+    "visual_weight": 0.5,
+    "proprio_weight": 0.5
+  },
+  "sigma_min": 0.005,
+  "output_dir": "outputs/state_advantage_pipeline"
+}

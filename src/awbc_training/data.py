@@ -8,8 +8,7 @@ from awbc_data import ChunkDataset, DatasetSource
 from awbc_data.dataset import ROBOMETER_CHUNK_SIZE
 
 
-def prepare_datasets(config, image_preprocess, *, action_horizon=ROBOMETER_CHUNK_SIZE):
-    source = DatasetSource(config.root, state_indices=config.state_indices, action_indices=config.action_indices)
+def split_episodes(source, config):
     groups = defaultdict(list)
     for eid in sorted(source.episodes):
         value = source.episodes[eid][config.stratify_key] if config.stratify_key else "all"
@@ -25,6 +24,12 @@ def prepare_datasets(config, image_preprocess, *, action_horizon=ROBOMETER_CHUNK
             val_ids.extend(ids[-n_val:])
         else:
             train_ids.extend(ids)  # A singleton condition cannot occur in both sets.
+    return train_ids, val_ids, groups, rng
+
+
+def prepare_datasets(config, image_preprocess, *, action_horizon=ROBOMETER_CHUNK_SIZE):
+    source = DatasetSource(config.root, state_indices=config.state_indices, action_indices=config.action_indices)
+    train_ids, val_ids, groups, rng = split_episodes(source, config)
     stats = source.statistics(train_ids)
     train = ChunkDataset(source, train_ids, stats, image_preprocess=image_preprocess,
                          action_horizon=action_horizon, stride=config.train_stride)

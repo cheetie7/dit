@@ -1,0 +1,8 @@
+{
+  "state_neighbors_path": "outputs/state_neighbors/state_neighbors.pt",
+  "dataset_root": null,
+  "progress_path": null,
+  "action_horizon": 20,
+  "top_k": 50,
+  "output_dir": "outputs/state_baselines"
+}

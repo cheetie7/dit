@@ -1,0 +1,18 @@
+{
+  "dataset": {
+    "root": "../artifacts/block_insertion_rgb_640x480_300_iql",
+    "state_indices": [0, 1, 2, 3, 4, 5, 6],
+    "val_fraction": 0.1,
+    "split_seed": 42,
+    "stratify_key": "tasks"
+  },
+  "vision": {
+    "model_name": "facebook/dinov3-vits16-pretrain-lvd1689m",
+    "image_size": 224
+  },
+  "extraction": {
+    "batch_size": 64,
+    "device": "auto"
+  },
+  "output_dir": "outputs/state_features"
+}

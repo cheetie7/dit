@@ -132,6 +132,10 @@ def prepare_advantage_datasets(train, val, config, horizon):
     full_train, full_val = base_dataset(train), base_dataset(val)
     source = full_train.source
     metadata, exported_labels = load_advantage_metadata(source, config)
+    if metadata["source"] == "state_matching":
+        return prepare_state_advantage_datasets(train, val, config, horizon, metadata)
+    if config.advantage_field != "advantage":
+        raise ValueError("advantage_field selection requires a state-matching Advantage export")
     train_stride = getattr(full_train, "stride", horizon)
     robometer_base = (metadata["source"], metadata["semantics"], metadata["window_length"]) == (
         "robometer", "progress_increment_proxy", ROBOMETER_CHUNK_SIZE
@@ -182,6 +186,41 @@ def prepare_advantage_datasets(train, val, config, horizon):
     weighting, stats = fit_weighting(provider, fit_records, full_train.episode_ids, config)
     report = {**provider.provenance_report(full_train.episode_ids, full_val.episode_ids),
               "coverage": coverage, "statistics": stats, "normalization_mode": config.normalization}
+    return AdvantageDataset(train, provider, horizon, config.missing_label_policy), val, weighting, report
+
+
+def prepare_state_advantage_datasets(train, val, config, horizon, metadata):
+    """Consume Stage 4 labels at their own scale, with ordinary unweighted validation."""
+    full_train, full_val = base_dataset(train), base_dataset(val)
+    source = full_train.source
+    field = config.advantage_field
+    if field not in ("advantage_raw", "advantage_normalized") or field not in metadata["advantage_fields"]:
+        raise ValueError("Select advantage_weighting.advantage_field=advantage_raw or advantage_normalized")
+    if config.normalization != "none":
+        raise ValueError("State-conditioned advantages require advantage_weighting.normalization=none")
+    if not config.labels_path:
+        raise ValueError("State-conditioned advantages require advantage_weighting.labels_path")
+    if metadata["window_length"] != horizon or full_train.action_horizon != horizon:
+        raise ValueError("State-matching Advantage horizon must match the policy action_horizon")
+    if set(metadata["training_trajectory_ids"]) != set(full_train.episode_ids):
+        raise ValueError("State-matching Advantage training trajectories must match the policy split")
+    selected_metadata = {**metadata, "selected_advantage_field": field,
+                         "advantage_definition": metadata["advantage_fields"][field]}
+    provider = PrecomputedAdvantageProvider.from_file(config.labels_path, selected_metadata, advantage_field=field)
+    # Validate the complete exported stride-one table; a policy may use a subset of these windows.
+    windows = [window_metadata(eid, start, length, horizon) for eid in full_train.episode_ids
+               for start, length in action_windows(len(source.rows[eid]["index"]) - 1, horizon, stride=1)]
+    coverage = provider.validate_windows(windows, source.fps, config.missing_label_policy)
+    if metadata["record_count"] != len(provider.records):
+        raise ValueError("State-matching Advantage record count differs from its metadata")
+    for (eid, start, _), row in provider.records.items():
+        if row["sample_index"] != int(source.rows[eid]["index"][start]):
+            raise ValueError("State-matching Advantage global sample index differs from the dataset")
+    fitted = AdvantageDataset(full_train, provider, horizon, config.missing_label_policy)
+    weighting, stats = fit_weighting(provider, fitted.records, full_train.episode_ids, config)
+    report = {**provider.provenance_report(full_train.episode_ids, full_val.episode_ids),
+              "coverage": coverage, "statistics": stats, "normalization_mode": config.normalization,
+              "advantage_field": field}
     return AdvantageDataset(train, provider, horizon, config.missing_label_policy), val, weighting, report
 
 

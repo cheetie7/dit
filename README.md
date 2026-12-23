@@ -527,6 +527,108 @@ MUJOCO_GL=egl PYOPENGL_PLATFORM=egl "<PYTHON_ENV>/bin/python" -m awbc_training.e
 
 成功和正常结束的失败 episode 均保存，rollouts.jsonl 包含 `dataset_path` 和 `dataset_episode_index`。推理异常时丢弃当前 episode 缓冲，保留已完成 episode。导出编码或写盘错误会记录到 errors.jsonl，该数据集须检查后再用于训练。这里只导出基础轨迹和动作有效性标记，不生成 RoboMeter、advantage、进度或 IQL 标签。普通 policy 训练请关闭 advantage weighting；IQL 标签仍需另行准备。
 
+## 一键导出状态条件 Advantage（Stage 1–4）
+
+推荐通过 `configs/state_advantage_pipeline.json` 统一设置实验。配置包含数据集路径和划分、进度标签路径、DINOv3 模型、设备、动作 horizon、检索 Top-K、Batch Size、相似度权重及 `sigma_min`。默认 horizon=20、Top-K=50、`sigma_min=0.005`；三个参数分别只配置一次。默认读取数据集根目录的 `boundary_progress_iql.jsonl`。
+
+首次使用需安装 DINOv3 可选依赖，并取得 Hugging Face 模型访问权限（或配置本地预训练模型目录）。在 DiT 根目录执行：
+
+~~~bash
+python -m pip install -e '.[dinov3]'
+python -m awbc_training.state_advantage_pipeline --config configs/state_advantage_pipeline.json
+~~~
+
+也可使用安装后的 `awbc-state-advantage` 命令。通过 `--set dataset.root=/path/to/dataset`、`--set action_horizon=40` 或 `--set device=cpu` 覆盖单项设置，GPU 训练服务器默认使用 CUDA。
+
+~~~text
+outputs/state_advantage_pipeline/
+├── pipeline_config.json
+├── state_features/
+├── state_neighbors/
+├── state_baselines/
+└── advantages/
+    ├── advantages.jsonl
+    ├── advantages.metadata.json
+    └── advantage_report.json
+~~~
+
+中间阶段缓存保存在同一个输出目录下。执行中断时，对同一数据和配置追加 `--resume` 即可复用已经完成的阶段，继续执行后续阶段。如果修改实验参数，指定新的 `output_dir`。
+
+最终 `advantages/advantages.jsonl` 和 `advantages/advantages.metadata.json` 可直接提供给 `awr_fm` 训练，设置 `advantage_weighting.advantage_field=advantage_raw` 或 `advantage_normalized` 选择版本，`advantage_weighting.normalization=none` 保留其各自的尺度。训练使用相同的数据划分及 horizon。
+
+以下各阶段也可单独执行，供调试和复用已有缓存。
+
+## 离线状态特征提取（Stage 1）
+
+独立使用冻结的 DINOv3 ViT-S/16，按数据集相机顺序提取每帧的 384 维 CLS Token 并做 L2 归一化。图像保持宽高比缩放后居中补黑边至 224×224，像素归一化使用预训练 processor 的参数。默认本体状态为左臂七个关节角度，使用训练轨迹的均值和标准差做 Z-score。
+
+首次获取 Hugging Face 权重需要在模型页面获得访问权限并登录。也可将 `vision.model_name` 配置为已下载的本地模型目录。
+
+~~~bash
+python -m pip install -e '.[dinov3]'
+python -m awbc_training.extract_state_features --config configs/state_features.json \
+  --set dataset.root=/absolute/path/to/dataset \
+  --set extraction.device=cuda \
+  --set output_dir=outputs/state_features
+~~~
+
+`extraction.batch_size` 表示每次模型前向最多处理的图像数量。默认 `device=auto`，输出目录应为新目录。缓存包含全部观测帧及终态帧，按 episode_index、frame_index 排序。`state_features.pt` 保存视觉特征 `[N,C,384]`、标准化关节角度 `[N,D]`、三个索引张量以及本体均值和标准差；`sample_indices` 对应原始 LeRobot 的 `index`。`state_features.metadata.json` 保存相机顺序、数据划分、模型和预处理信息。对于 300 条轨迹的补丁数据集，N=60509、C=3、D=7。
+
+## 跨轨迹状态匹配（Stage 2）
+
+读取 Stage 1 缓存及其 metadata，沿用其中的训练轨迹划分。按 stride=1、horizon=40 构造有效动作窗口，短尾窗口以实际末帧作为结束观测。进度标签沿用 Dense IQL 的 `progress_raw` 线性插值规则，仅用于确认窗口两端具有有效进度，标签覆盖范围之外的窗口会被排除。数据集路径默认取 Stage 1 metadata，进度文件默认为数据集根目录的 `boundary_progress_iql.jsonl`。
+
+~~~bash
+python -m awbc_training.match_state_features --config configs/state_matching.json \
+  --set retrieval.device=cuda \
+  --set output_dir=outputs/state_neighbors
+~~~
+
+检索使用 FP32 分块矩阵乘法，默认每批 512 个查询。视觉相似度为各相机归一化向量内积映射至 [0,1] 后的平均值，本体相似度为标准化关节角度平均平方距离的 RBF（带宽 1.0），二者各占 0.5。每条其他训练轨迹只取融合相似度最高的一帧，所有候选按分数降序保存。默认取前 50 条用于后续局部基线。
+
+输出 `state_neighbors.pt` 与 `retrieval_report.json`。缓存索引均为原始数据集的全局 `index`，并保存候选的 episode/frame ID 以及三种相似度。报告包含候选数量、Top-K 分布、重复/自身轨迹检查、耗时和 CUDA 峰值分配显存。当前 270 条训练轨迹对应 54186 个查询，每个查询有 269 个候选；若实际候选不足 50，报告记录不足的查询数并保留已有结果。
+
+Stage 2 无需安装 DINOv3 模型依赖，直接使用生成好的 Stage 1 缓存。可通过 `--set state_features_path=/path/to/state_features.pt`、`--set dataset_root=/path/to/dataset` 或 `--set progress_path=/path/to/progress.jsonl` 指定移动后的文件。输出目录应为新目录。
+
+## 状态条件基线（Stage 3）
+
+从 Stage 2 的 `state_neighbors.pt` 读取每个查询按相似度排序的前 K 个跨轨迹邻居。默认 K=50、action_horizon=20，使用 `progress_raw` 的线性插值计算每个有效动作窗口的 `G=P(end)-P(start)`。短尾窗口以实际末帧为终点，保留正、负及零进度差。基线为邻居 G 的等权均值，局部标准差使用总体标准差（`correction=0`）。
+
+~~~bash
+python -m awbc_training.estimate_state_baseline --config configs/state_baseline.json \
+  --set action_horizon=20 --set output_dir=outputs/state_baselines_h20
+~~~
+
+输出 `state_baselines.pt` 和 `baseline_report.json`，包括与 Stage 2 查询顺序对齐的 `query_indices`、`episode_ids`、`frame_indices`、`end_frame_indices`、`valid_lengths`、`progress_deltas`（G）、`baseline`（V）及 `local_std`（σ）。进度差与统计量为 float64。通过 `--set action_horizon=40` 或 `--set top_k=20` 可调整计算设置；只要新的 horizon 下有效训练窗口集合与 Stage 2 一致，即可复用其匹配缓存。若窗口集合变化，需用对应 horizon 重新运行 Stage 2。基线要求每个查询具备 K 个有效且来自不同轨迹的邻居。
+
+## 状态条件 Advantage（Stage 4）
+
+一次性导出两种 Advantage，`advantage_raw = G - V`，`advantage_normalized = (G - V) / max(local_std, sigma_min)`。默认 `sigma_min=0.005`，horizon 和邻居数量沿用 Stage 3，局部归一化不依赖训练 batch。
+
+~~~bash
+python -m awbc_training.export_state_advantage --config configs/state_advantage.json \
+  --set state_baselines_path=outputs/state_baselines_h20/state_baselines.pt \
+  --set sigma_min=0.005
+~~~
+
+默认输出 `outputs/state_advantages/advantages.jsonl`、`advantages.metadata.json`、`advantage_report.json`。每条记录含两种 Advantage、原始进度端点、局部均值及标准差、全局样本索引和前 K 个邻居的相似度统计。报告记录标准差下限触发比例及两种 Advantage 的分布。
+
+Policy 可以使用已有的 `awr_fm` 目标，通过 `advantage_weighting.advantage_field` 选择其中一个字段。两种实验均使用 `normalization=none`，使权重计算直接采用选择的 Advantage 尺度。训练 horizon 和轨迹划分须与 Stage 4 标签一致，验证沿用普通 FM loss。
+
+~~~bash
+awbc-train --config configs/fm.json \
+  --set dataset.root=/absolute/path/to/dataset \
+  --set policy.dit.action_horizon=20 \
+  --set training.objective=awr_fm \
+  --set advantage_weighting.enabled=true \
+  --set advantage_weighting.normalization=none \
+  --set advantage_weighting.advantage_field=advantage_raw \
+  --set advantage_weighting.labels_path=outputs/state_advantages/advantages.jsonl \
+  --set advantage_weighting.metadata_path=outputs/state_advantages/advantages.metadata.json
+~~~
+
+比较局部归一化版本时，将 `advantage_weighting.advantage_field` 改为 `advantage_normalized`，并使用新的实验目录。
+
 ## 11. 离线推理
 
 ~~~python

@@ -79,7 +79,7 @@ class PrecomputedAdvantageProvider(AdvantageProvider):
         self.fingerprint = hashlib.sha256(json.dumps(canonical, sort_keys=True).encode()).hexdigest()
 
     @classmethod
-    def from_file(cls, path, metadata):
+    def from_file(cls, path, metadata, *, advantage_field="advantage"):
         path = Path(path)
         if path.suffix == ".parquet":
             rows = pq.read_table(path).to_pylist()
@@ -96,6 +96,8 @@ class PrecomputedAdvantageProvider(AdvantageProvider):
             rows = [{"sample_id": row["chunk_id"], "trajectory_id": row["episode_index"],
                      "start_timestep": row["relative_start_frame"], "end_timestep": row["relative_end_frame"],
                      "action_horizon": row["target_chunk_length"], "advantage": row["advantage"]} for row in rows]
+        if advantage_field != "advantage":
+            rows = [{**row, "advantage": row[advantage_field]} for row in rows]
         return cls(rows, metadata)
 
     @classmethod

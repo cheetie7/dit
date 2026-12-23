@@ -105,6 +105,7 @@ class AdvantageWeightingConfig:
     metadata_path: str | None = None
     statistics_path: str | None = None
     missing_label_policy: str = "error"
+    advantage_field: str = "advantage"
 
 
 @dataclass

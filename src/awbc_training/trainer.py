@@ -173,7 +173,8 @@ class Trainer:
             self.config.training.num_steps is None or self.total_steps < state["total_steps"]
         ):
             raise ValueError("Resume must retain the update budget or extend it with training.num_steps")
-        if state["config"].get("advantage_weighting", {}) != asdict(self.config.advantage_weighting) and self.weighting:
+        original_weighting = {"advantage_field": "advantage", **state["config"].get("advantage_weighting", {})}
+        if original_weighting != asdict(self.config.advantage_weighting) and self.weighting:
             raise ValueError("Resume must retain the original advantage normalization/weighting configuration")
         if any(original[key] != getattr(self.config.training, key)
                for key in ("seed", "batch_size", "gradient_accumulation_steps")):

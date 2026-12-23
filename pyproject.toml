@@ -23,6 +23,7 @@ dependencies = [
 dev = ["pytest>=8", "build>=1"]
 wandb = ["wandb>=0.17"]
 lerobot = ["lerobot==0.4.4"]
+dinov3 = ["transformers>=4.56.0"]
 
 [project.scripts]
 awbc-train = "awbc_training.train:main"
@@ -30,6 +31,7 @@ awbc-eval-sim = "awbc_training.eval_sim:main"
 awbc-inspect-data = "awbc_data.inspect:main"
 awbc-smoke = "awbc_training.inspect_advantage:main"
 awbc-inspect-policy = "awbc_models.inspect_policy:main"
+awbc-state-advantage = "awbc_training.state_advantage_pipeline:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
