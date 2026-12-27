@@ -1,0 +1,31 @@
+{
+  "output_dir": "outputs/criticality",
+  "action_horizon": 40,
+  "criticality": {
+    "window_before": 5,
+    "window_after": 5
+  },
+  "dataset": {
+    "root": "../artifacts/block_insertion_rgb_640x480_300_iql",
+    "val_fraction": 0.1,
+    "split_seed": 42,
+    "stratify_key": "tasks",
+    "train_stride": 1
+  },
+  "frames": {
+    "camera_names": null,
+    "frame_stride": 2,
+    "jpeg_quality": 90,
+    "max_episodes": null
+  },
+  "vlm": {
+    "model": "deepseek-flash",
+    "base_url": "https://api.deepseek.com",
+    "api_key_env": "DEEPSEEK_API_KEY",
+    "prompt_path": "prompts/criticality.txt",
+    "max_tokens": 4096,
+    "timeout_seconds": 180,
+    "max_retries": 3,
+    "max_episodes": null
+  }
+}

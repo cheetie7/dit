@@ -17,6 +17,7 @@ dependencies = [
   "Pillow>=10",
   "matplotlib>=3.8",
   "tqdm>=4.66",
+  "openai>=1.60",
 ]
 
 [project.optional-dependencies]

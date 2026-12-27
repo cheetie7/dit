@@ -11,6 +11,7 @@ from awbc_models.euler import synchronize
 from awbc_models.dense_awbc_weighting import DenseAWBCWeighting
 from .checkpoint import load_best_validation, save_best_validation, save_checkpoint
 from .config import IQL_OBJECTIVES, WEIGHTED_OBJECTIVES
+from .criticality_sampling import CriticalitySampling, SAMPLING_METRICS
 from .ema import EMA
 from .logging import ExperimentLogger
 from .optim import build_optimizer, build_scheduler, optimizer_summary
@@ -67,11 +68,16 @@ class Trainer:
             self.dense_indices = indices
         self.epoch_awr_rows = []
         self.epoch_weighted_sum = self.epoch_weight_sum = 0.
+        sampling = config.criticality_sampling
+        self.sampling = CriticalitySampling(sampling, self.train_dataset, manifest) if sampling.enabled else None
         if resume_state is not None:
             self.load_state(resume_state)
             self.best_validation = load_best_validation(self.checkpoint_dir, self.validation_metric)
+        sampling_columns = SAMPLING_METRICS if self.sampling else ()
         self.logger = ExperimentLogger(directory, config, resume=resume_state is not None,
-                                       extra_columns=(*DENSE_WEIGHT_METRICS, *SIM_METRICS))
+                                       extra_columns=(*DENSE_WEIGHT_METRICS, *SIM_METRICS, *sampling_columns))
+        if self.sampling:
+            self.sampling.log_summary(self.logger.logger)
         self.summary = optimizer_summary(self.policy, self.optimizer)
         self.logger.logger.info("Parameters and optimizer: %s", self.summary)
         self.logger.logger.info("Device=%s AMP=%s scaler=%s planned updates=%s", device,
@@ -86,8 +92,12 @@ class Trainer:
         if self.config.training.overfit_one_batch:
             order = list(range(len(self.train_dataset)))
         else:
-            order = torch.randperm(len(self.train_dataset), generator=torch.Generator().manual_seed(
-                self.config.training.seed+self.epoch)).tolist()
+            generator = torch.Generator().manual_seed(self.config.training.seed + self.epoch)
+            if self.sampling:
+                order = torch.multinomial(self.sampling.weights, num_samples=len(self.train_dataset),
+                                          replacement=True, generator=generator).tolist()
+            else:
+                order = torch.randperm(len(self.train_dataset), generator=generator).tolist()
         size = self.config.training.batch_size
         return [order[i:i+size] for i in range(0, len(order), size)]
 
@@ -131,7 +141,8 @@ class Trainer:
         return result
 
     def state_dict(self):
-        return {"epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch, "global_step": self.global_step,
+        return {"sampling_fingerprint": self.sampling.fingerprint if self.sampling else None,
+                "epoch": self.epoch, "batch_in_epoch": self.batch_in_epoch, "global_step": self.global_step,
                 "policy": self.policy.state_dict(), "ema": self.ema.state_dict() if self.ema else None,
                 "optimizer": self.optimizer.state_dict(), "scheduler": self.scheduler.state_dict(),
                 "grad_scaler": self.precision.scaler.state_dict(), "config": asdict(self.config),
@@ -149,6 +160,12 @@ class Trainer:
                 "best_validation": self.best_validation}
 
     def load_state(self, state):
+        saved = state["config"].get("criticality_sampling", {})
+        if saved.get("enabled", False) != self.config.criticality_sampling.enabled:
+            raise ValueError("Resume cannot change criticality sampling mode")
+        if self.sampling and (saved != asdict(self.config.criticality_sampling)
+                              or state.get("sampling_fingerprint") != self.sampling.fingerprint):
+            raise ValueError("Resume criticality sampling configuration, labels or order changed")
         original = state["config"]["training"]
         objective = self.config.training.objective
         if original.get("objective", "fm") != objective:
@@ -404,6 +421,8 @@ class Trainer:
             epoch_validation_due = (not validation.update_interval and validation.interval and completed
                                     and (self.epoch+1) % validation.interval == 0)
             final_validation_due = finished and (validation.update_interval or validation.interval)
+            if self.sampling:
+                epoch_metrics.update(self.sampling.metrics(batches, self.batch_in_epoch))
             if completed:
                 self.epoch += 1
                 self.batch_in_epoch = 0

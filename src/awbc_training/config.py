@@ -1,5 +1,6 @@
 from dataclasses import asdict, dataclass, field, replace
 import json
+import math
 from importlib.resources import files
 from pathlib import Path
 
@@ -109,6 +110,21 @@ class AdvantageWeightingConfig:
 
 
 @dataclass
+class CriticalitySamplingConfig:
+    enabled: bool = False
+    labels_path: str | None = None
+    metadata_path: str | None = None
+    critical_multiplier: float = 3.0
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool:
+            raise ValueError("criticality_sampling.enabled must be boolean")
+        value = self.critical_multiplier
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("critical_multiplier must be finite and positive")
+
+
+@dataclass
 class DenseAWBCConfig:
     progress_path: str | None = None
     beta_q: float = 1.0
@@ -162,13 +178,15 @@ class ExperimentConfig:
     validation: ValidationConfig = field(default_factory=ValidationConfig)
     checkpoint: CheckpointConfig = field(default_factory=CheckpointConfig)
     logging: LoggingConfig = field(default_factory=LoggingConfig)
+    criticality_sampling: CriticalitySamplingConfig = field(default_factory=CriticalitySamplingConfig)
     advantage_weighting: AdvantageWeightingConfig = field(default_factory=AdvantageWeightingConfig)
     dense_awbc: DenseAWBCConfig = field(default_factory=DenseAWBCConfig)
     sim_eval: SimEvalConfig = field(default_factory=SimEvalConfig)
 
     @classmethod
     def from_dict(cls, value):
-        sections = {"dataset": DatasetConfig, "training": TrainingConfig, "optimizer": OptimizerConfig,
+        sections = {"criticality_sampling": CriticalitySamplingConfig,
+                    "dataset": DatasetConfig, "training": TrainingConfig, "optimizer": OptimizerConfig,
                     "scheduler": SchedulerConfig, "amp": AMPConfig, "ema": EMAConfig,
                     "validation": ValidationConfig, "checkpoint": CheckpointConfig, "logging": LoggingConfig,
                     "advantage_weighting": AdvantageWeightingConfig, "dense_awbc": DenseAWBCConfig,

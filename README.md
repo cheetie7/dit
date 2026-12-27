@@ -1,5 +1,20 @@
 # DiT Flow Policy
 
+## VLM 关键状态采样
+
+在仓库根目录执行。先用 `pip install -e .` 安装依赖，设置环境变量 `DEEPSEEK_API_KEY`。正式运行会将训练轨迹的多相机拼接图发给 DeepSeek，请先确认数据集路径和图片发送范围。
+
+```bash
+data=../artifacts/block_insertion_rgb_640x480_300_iql
+python -m awbc_training.criticality_pipeline --config configs/criticality_pipeline.json \
+  --set dataset.root="$data"
+python -m awbc_training.train --config configs/criticality_fm.json --set dataset.root="$data"
+```
+
+第一条命令完成抽帧、标注和窗口标签导出。首次运行使用新目录，中断后追加 `--resume`。检查 `outputs/criticality/criticality_report.json` 后再启动第二条命令。训练配置默认启用 CUDA 和仿真评测，无仿真环境时追加 `--set sim_eval.enabled=false`。
+
+默认按 40 步预测长度、步幅 1 建窗。关键帧前后各 5 帧内的窗口起点按 3 倍权重有放回抽样。倍率只影响抽样概率。离线预览、调整窗口、采样对照和 AWBC 接入见[完整流程](docs/CRITICALITY.md)。
+
 使用共享 ResNet-18、Observation Transformer 和 Conditional DiT 学习机器人动作块，支持普通 Flow Matching、RoboMeter Advantage 加权及 IQL critic 导出的 Q−V 加权。
 
 推荐流程是先独立训练 Q/V critic，导出训练窗口的 Advantage，再训练 DiT policy。已有 critic checkpoint 时，从 Advantage 导出开始即可。

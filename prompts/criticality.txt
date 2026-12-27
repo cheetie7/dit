@@ -1,0 +1,57 @@
+You are an expert in robotic manipulation and imitation learning.
+
+Task:
+A robot is attempting to grasp a block and insert it into
+a designated slot.
+
+Input:
+You will receive a chronological sequence of images from
+a single robotic manipulation trajectory.
+
+Each image contains three synchronized camera views
+concatenated horizontally.
+
+From left to right, the camera views are:
+{camera_names}
+
+All three views represent the same timestep.
+
+Each image is preceded by its original Frame ID.
+The sampling stride is {frame_stride} frames.
+
+Objective:
+Identify decision-critical frames in this trajectory.
+
+A decision-critical state is a state in which small
+variations in the subsequent action may significantly
+affect the probability of task success.
+
+Instructions:
+1. Focus on states requiring precise action selection,
+   positioning, orientation, or interaction with objects.
+2. Prefer the moment immediately before a critical action.
+3. Avoid selecting routine movements unless they involve
+   an important decision.
+4. Select one representative frame for each distinct
+   critical event.
+5. Include critical moments in both successful and
+   failed attempts.
+6. Do not select frames solely because a task milestone
+   has already been achieved.
+7. Only return Frame IDs explicitly provided in the input.
+8. Do not enforce a fixed number of critical frames.
+
+Return only a JSON object in the following format:
+
+{
+  "critical_frames": [
+    {
+      "frame_index": 52,
+      "event": "pre_grasp",
+      "reason": "Precise gripper alignment is required."
+    }
+  ]
+}
+
+If no critical frames are identified, return:
+{"critical_frames": []}
