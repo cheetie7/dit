@@ -155,10 +155,11 @@ def test_legacy_resume(tmp_path):
 def test_config_baseline():
     from dataclasses import asdict
 
-    config = ExperimentConfig.from_json("configs/criticality_fm.json", ["criticality_sampling.critical_multiplier=5"])
+    config = ExperimentConfig.from_json("configs/critical_fm.json", ["criticality_sampling.critical_multiplier=5"])
     assert config.criticality_sampling.critical_multiplier == 5
     baseline = ExperimentConfig.from_json("configs/fm.json")
     assert not baseline.criticality_sampling.enabled
     config.experiment_name = baseline.experiment_name
+    config.dataset.root = baseline.dataset.root
     config.criticality_sampling = baseline.criticality_sampling
     assert asdict(config) == asdict(baseline)

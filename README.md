@@ -8,7 +8,7 @@
 data=../artifacts/block_insertion_rgb_640x480_300_iql
 python -m awbc_training.criticality_pipeline --config configs/criticality_pipeline.json \
   --set dataset.root="$data"
-python -m awbc_training.train --config configs/criticality_fm.json --set dataset.root="$data"
+python -m awbc_training.train --config configs/critical_fm.json --set dataset.root="$data"
 ```
 
 第一条命令完成抽帧、标注和窗口标签导出。首次运行使用新目录，中断后追加 `--resume`。检查 `outputs/criticality/criticality_report.json` 后再启动第二条命令。训练配置默认启用 CUDA 和仿真评测，无仿真环境时追加 `--set sim_eval.enabled=false`。

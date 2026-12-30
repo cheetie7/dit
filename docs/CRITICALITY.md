@@ -45,7 +45,7 @@ python -m awbc_training.export_criticality --config configs/criticality_pipeline
   --set dataset.root="$data" --set action_horizon=40 --set dataset.train_stride=1
 ```
 
-流水线和 criticality_fm.json 默认 horizon 均为 40，以上命令按训练配置导出。修改前后扩展范围可追加 --set criticality.window_before=10 --set criticality.window_after=5。改变扩展范围、horizon 或训练步幅时，只需从本阶段重新导出，前提是轨迹划分和原始标注仍一致。
+流水线和 critical_fm.json 默认 horizon 均为 40，以上命令按训练配置导出。修改前后扩展范围可追加 --set criticality.window_before=10 --set criticality.window_after=5。改变扩展范围、horizon 或训练步幅时，只需从本阶段重新导出，前提是轨迹划分和原始标注仍一致。
 
 关键帧 f 默认覆盖 [f−5, f+5] 的全部整数帧，截断到本轨迹范围，重叠部分取并集。只检查窗口起点。例如 f=52，起点 47 到 57 标为关键，起点 46 即使覆盖第 52 帧也属于普通窗口。N 帧对应 N−1 个动作，末帧能影响前面的标签，最晚起点为 N−2，短尾有效长度为 min(horizon, N−1−start)。
 
@@ -56,7 +56,7 @@ critical_chunks.jsonl 保存所有训练窗口，critical_chunks.metadata.json �
 以下命令适用于已配好 CUDA 和仿真环境的机器。若只跑离线训练，追加 --set sim_eval.enabled=false。
 
 ```bash
-python -m awbc_training.train --config configs/criticality_fm.json --set dataset.root="$data"
+python -m awbc_training.train --config configs/critical_fm.json --set dataset.root="$data"
 ```
 
 按轨迹 ID、起点、horizon 匹配最终训练窗口。关键权重 m 默认 3，普通权重 1。每轮以 seed + epoch 全局有放回抽取训练集长度次。关键窗口原占比 p 对应理论抽取比例 m*p/(m*p+1-p)。例如 p=20%、m=3 时为 42.86%。实际比例会波动，日志中 sampling/actual_critical_ratio 记录抽中关键窗口的次数占比，sampling/unique_sample_ratio 记录本轮不同样本数除以训练集大小。
