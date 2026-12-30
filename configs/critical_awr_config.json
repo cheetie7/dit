@@ -1,0 +1,133 @@
+{
+  "experiment_name": "criticality_awr_fm",
+  "output_root": "outputs",
+  "policy_config": null,
+  "policy": {
+    "vision": {
+      "d_model": 512,
+      "backbone_mode": "all"
+    },
+    "observation": {
+      "hidden_dim": 512,
+      "ffn_dim": 2048
+    },
+    "dit": {
+      "action_horizon": 40,
+      "hidden_dim": 512,
+      "ff_dim": 2048,
+      "timestep_hidden_dim": 512
+    },
+    "n_action_steps": 20
+  },
+  "dataset": {
+    "root": "../block_insertion_rgb_640x480_300_iql",
+    "val_fraction": 0.1,
+    "split_seed": 42,
+    "stratify_key": "tasks",
+    "max_train_samples": null,
+    "max_val_samples": null,
+    "train_stride": 1,
+    "state_indices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      28
+    ],
+    "action_indices": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  "training": {
+    "seed": 42,
+    "num_epochs": 200,
+    "num_steps": 60000,
+    "batch_size": 8,
+    "num_workers": 8,
+    "gradient_accumulation_steps": 1,
+    "gradient_clip_norm": 1.0,
+    "device": "cuda",
+    "max_updates": null,
+    "overfit_one_batch": false,
+    "objective": "awr_fm"
+  },
+  "optimizer": {
+    "name": "adamw",
+    "learning_rate": 0.0001,
+    "backbone_learning_rate": 1e-05,
+    "weight_decay": 0.0001,
+    "no_decay_bias_and_norm": true
+  },
+  "scheduler": {
+    "name": "cosine",
+    "warmup_steps": 5000,
+    "min_lr_ratio": 0.01
+  },
+  "amp": {
+    "enabled": true,
+    "dtype": "bfloat16"
+  },
+  "ema": {
+    "enabled": true,
+    "decay": 0.999
+  },
+  "validation": {
+    "interval": 0,
+    "batch_size": 2,
+    "seed": 1234,
+    "use_ema": true,
+    "update_interval": 2000
+  },
+  "checkpoint": {
+    "save_interval": 0,
+    "keep_last_n": 3,
+    "update_interval": 4000
+  },
+  "logging": {
+    "use_wandb": true,
+    "wandb_mode": "offline",
+    "wandb_project": "dit-flow-baseline",
+    "log_interval": 10,
+    "progress_bar": true
+  },
+  "sim_eval": {
+    "enabled": true,
+    "start_step": 40000,
+    "update_interval": 2000,
+    "weights": "ema",
+    "python": "external/simulation-simple/.venv/bin/python",
+    "simulation_root": "external/simulation-simple",
+    "mapping": "configs/eval_sim_block_insertion.json",
+    "device": "cuda",
+    "episodes": 30
+  },
+  "advantage_weighting": {
+    "enabled": true,
+    "normalization": "none",
+    "beta": 2.0,
+    "min_weight": 0.01,
+    "max_weight": 20.0,
+    "detach_weights": true,
+    "labels_path": "outputs/state_awbc_compare_ghtz8sok/state_advantage_pipeline/advantages/advantages.jsonl",
+    "metadata_path": "outputs/state_awbc_compare_ghtz8sok/state_advantage_pipeline/advantages/advantages.metadata.json",
+    "statistics_path": null,
+    "missing_label_policy": "error",
+    "advantage_field": "advantage_normalized"
+  },
+  "criticality_sampling": {
+    "enabled": true,
+    "labels_path": "outputs/criticality/critical_chunks.jsonl",
+    "metadata_path": "outputs/criticality/critical_chunks.metadata.json",
+    "critical_multiplier": 3.0
+  }
+}
